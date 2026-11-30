@@ -227,6 +227,7 @@
           <label>Betrag<select name="amount"></select></label>
           <label>Empfänger / Name<select name="payee"></select></label>
           <label>Verwendungszweck<select name="purpose"></select></label>
+          <div id="csvProducts" style="display:contents"></div>
           <button class="primary" id="csvGo">Importieren</button>
         </form>
       </div>
@@ -336,7 +337,7 @@ const CATS = {
   'Lebensmittel': ['🛒', '#16a34a'], 'Restaurant & Lieferdienst': ['🍔', '#f97316'], 'Wohnen': ['🏠', '#0ea5e9'],
   'Mobilität': ['🚗', '#6366f1'], 'Abos & Verträge': ['📺', '#a855f7'], 'Versicherungen': ['🛡️', '#64748b'],
   'Shopping': ['🛍️', '#ec4899'], 'Drogerie': ['🧴', '#06b6d4'], 'Gesundheit': ['💊', '#ef4444'], 'Freizeit': ['🎉', '#eab308'],
-  'Bargeld': ['💶', '#14b8a6'], 'Sonstiges': ['📦', '#94a3b8'], 'Gehalt': ['💼', '#059669'], 'Einnahmen': ['💰', '#10b981'],
+  'Bargeld': ['💶', '#14b8a6'], 'Sonstiges': ['📦', '#94a3b8'], 'Gehalt': ['💼', '#059669'], 'Einnahmen': ['💰', '#10b981'], 'Umbuchung': ['🔁', '#64748b'],
 };
 // shortcut: feste Stichwortliste – bei Bedarf hier Händler ergänzen; Korrekturen lernt die App über db.rules.
 const RULES = [
@@ -357,6 +358,8 @@ const payeeOf = note => String(note).split(' · ')[0].trim().toLowerCase();
 function autoCat(note, kind) {
   const learned = db?.rules[payeeOf(note)];
   if (learned) return learned;
+  // Geld zwischen eigenen Konten (z. B. Girokonto <-> Tagesgeld) ist weder Einnahme noch Ausgabe
+  if (/(^|[^a-zäöü])(to|from) (eur |usd )?(savings|current|pocket|vault|flexible)|savings vault|top-up|aufladung|revolut|trade republic|sparkonto|tagesgeld|umbuchung|übertrag (auf|von)|eigenes konto|zwischen eigenen|tresor|instant access/i.test(note)) return 'Umbuchung';
   if (kind === 'in') return /gehalt|lohn|bezüge|bezuege|besoldung/i.test(note) ? 'Gehalt' : 'Einnahmen';
   return RULES.find(([, re]) => re.test(note))?.[0] || 'Sonstiges';
 }
@@ -418,7 +421,8 @@ function render() {
   const groupBal = a => balance(a) + kids(a.id).filter(k => sep(k) === sep(a)).reduce((s, k) => s + balance(k), 0);
   const ordered = db.accounts.filter(top).flatMap(a => [a, ...kids(a.id)]);
   const sepIds = new Set(db.accounts.filter(sep).map(a => a.id));
-  const own = db.tx.filter(t => !sepIds.has(t.account));
+  // Statistik/Monatsfluss: ohne separat geführte Konten und ohne Umbuchungen zwischen eigenen Konten
+  const own = db.tx.filter(t => !sepIds.has(t.account) && t.cat !== 'Umbuchung');
   const curKey = monthKey(today());
 
   // Übersicht
@@ -712,8 +716,22 @@ $('#csvForm').file.onchange = async e => {
     const idx = res.map(guess).find(i => i >= 0);
     f[k].value = idx >= 0 ? idx : f[k].options[0].value;
   }
+  // Revolut & Co.: Spalte "Product/Produkt" (z. B. Current / Savings) -> je Produkt ein Zielkonto wählen
+  csv.pcol = csv.header.findIndex(x => /^(product|produkt)$/i.test(x.trim()));
+  const products = csv.pcol >= 0 ? [...new Set(csv.rows.map(r => r[csv.pcol]).filter(Boolean))] : [];
+  const accOpts = $('#csvAcc').innerHTML;
+  $('#csvProducts').innerHTML = products.length > 1 ? products.map(p => `
+    <label>Zeilen „${esc(p)}“ in<select data-prod="${esc(p)}">${accOpts}</select></label>`).join('') : '';
+  // Vorschlag: Spar-/Tagesgeld-Zeilen in ein Konto, dessen Name danach klingt
+  $('#csvProducts').querySelectorAll('select').forEach(s => {
+    s.value = $('#csvAcc').value;
+    if (/sav|spar|tagesgeld|deposit|einlage|ersparnis/i.test(s.dataset.prod)) {
+      const m = db.accounts.find(a => /spar|tagesgeld|savings|zins/i.test(a.name)); if (m) s.value = m.id;
+    }
+  });
   $('#csvMap').hidden = false;
-  $('#csvInfo').textContent = `${csv.rows.length} Zeilen gefunden. Bitte Spaltenzuordnung prüfen.`;
+  $('#csvInfo').textContent = `${csv.rows.length} Zeilen gefunden. Bitte Spaltenzuordnung prüfen.` +
+    (products.length > 1 ? ` Die Datei enthält mehrere Konten (${products.join(', ')}) – wähle für jedes das Zielkonto.` : '');
 };
 
 $('#csvMapForm').onsubmit = e => {
@@ -721,14 +739,16 @@ $('#csvMapForm').onsubmit = e => {
   if (!account) return alert('Bitte zuerst ein Konto anlegen.');
   if (!csv) return;
   const col = k => Number(f[k].value);
-  const rows = []; let bad = 0;
+  const target = Object.fromEntries([...$('#csvProducts').querySelectorAll('select')].map(s => [s.dataset.prod, s.value]));
+  const byAcc = {}; let bad = 0;
   for (const r of csv.rows) {
     const date = toISODate(r[col('date')]), amount = toCents(r[col('amount')]);
     // Revolut exportiert auch stornierte/abgelehnte Zahlungen
     if (!date || amount === null || amount === 0 || r.some(c => /^(reverted|declined|failed)$/i.test(c))) { bad++; continue; }
-    rows.push({ date, amount, note: [r[col('payee')], r[col('purpose')]].filter(Boolean).join(' · ') });
+    (byAcc[target[r[csv.pcol]] || account] ||= []).push({ date, amount, note: [r[col('payee')], r[col('purpose')]].filter(Boolean).join(' · ') });
   }
-  const { added, dup } = addRows(account, rows);
+  let added = 0, dup = 0;
+  for (const [acc, rows] of Object.entries(byAcc)) { const res = addRows(acc, rows); added += res.added; dup += res.dup; }
   $('#csvInfo').textContent = `${added} importiert und automatisch kategorisiert, ${dup} schon vorhanden, ${bad} ungültige oder stornierte Zeilen übersprungen.`;
   $('#csvForm').reset(); csv = null; $('#csvMap').hidden = true;
 };
@@ -887,7 +907,9 @@ console.assert(JSON.stringify(parseCSV('a;"b;c";"d""e"\r\n1;2;3\n')) === '[["a",
 console.assert(toISODate('03.11.2026') === '2026-11-03' && toISODate('3.11.26') === '2026-11-03' && toISODate('2026-11-03') === '2026-11-03' && toISODate('x') === null, 'toISODate');
 console.assert(autoCat('REWE Markt GmbH · Einkauf', 'out') === 'Lebensmittel' && autoCat('LIEFERANDO.DE', 'out') === 'Restaurant & Lieferdienst'
   && autoCat('Uber Eats', 'out') === 'Restaurant & Lieferdienst' && autoCat('NETFLIX.COM', 'out') === 'Abos & Verträge'
-  && autoCat('Stuttgart Hbf Kiosk', 'out') === 'Sonstiges' && autoCat('Arbeitgeber · Gehalt November', 'in') === 'Gehalt', 'autoCat');
+  && autoCat('Stuttgart Hbf Kiosk', 'out') === 'Sonstiges' && autoCat('Arbeitgeber · Gehalt November', 'in') === 'Gehalt'
+  && autoCat('To EUR Savings', 'out') === 'Umbuchung' && autoCat('Übertrag auf Tagesgeld', 'out') === 'Umbuchung' && autoCat('Interest earned', 'in') === 'Einnahmen'
+  && autoCat('From EUR Current', 'in') === 'Umbuchung' && autoCat('Top-up by *1234', 'in') === 'Umbuchung', 'autoCat');
 console.assert(JSON.stringify(['45,90 S', '2.500,00H', '-12,50', '€12.50', '12,50 €', '28.11', '2026'].map(parseAmountToken).map(a => a && a.cents * (a.sign || 1)))
   === '[-4590,250000,-1250,1250,1250,null,null]', 'parseAmountToken');
 console.assert(parseDateTokens(['28.11.'], 2026).iso === '2026-11-28' && parseDateTokens(['5.', 'Nov.', '2026'], 2025).iso === '2026-11-05'
