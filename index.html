@@ -248,7 +248,7 @@
         <select id="txFilter"><option value="">Alle Konten</option></select></div>
       <p class="label" style="margin-top:0">Kategorie ändern: Die App merkt sich das für alle Buchungen mit diesem Empfänger.
         <button type="button" class="link del" id="delAllTx" style="float:right">🗑 Alle Buchungen löschen</button></p>
-      <table><thead><tr><th>Empfänger &amp; Kategorie</th><th class="hide-sm">Konto</th><th class="hide-sm">Datum</th><th class="num">Betrag</th><th></th></tr></thead><tbody id="txList"></tbody></table>
+      <table><thead><tr><th>Empfänger &amp; Kategorie</th><th class="hide-sm">Konto</th><th>Datum</th><th class="num">Betrag / Stand</th><th></th></tr></thead><tbody id="txList"></tbody></table>
     </div>
   </section>
 
@@ -325,6 +325,7 @@ const eur = c => (c / 100).toLocaleString('de-DE', { style: 'currency', currency
 const esc = s => String(s ?? '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 const today = () => new Date().toLocaleDateString('sv'); // lokales YYYY-MM-DD
 const monthKey = d => d.slice(0, 7);
+const deDate = d => d.split('-').reverse().join('.'); // "2026-11-28" -> "28.11.2026", ohne Zeitzonen-Umrechnung
 
 // ---- Kategorien ----
 const CATS = {
@@ -473,14 +474,20 @@ function render() {
 
   // Buchungen
   const catOpts = cats.map(c => `<option>${esc(c)}</option>`).join('');
-  const list = db.tx.filter(t => !$('#txFilter').value || t.account === $('#txFilter').value)
-    .sort((a, b) => b.date.localeCompare(a.date));
+  // Kontostand nach jeder Buchung: je Konto ab Anfangssaldo chronologisch aufaddieren
+  // (gleicher Tag: Reihenfolge der Erfassung/des Imports)
+  const pos = new Map(db.tx.map((t, i) => [t, i]));
+  const chrono = (a, b) => a.date.localeCompare(b.date) || pos.get(a) - pos.get(b);
+  const after = new Map(), run = Object.fromEntries(db.accounts.map(a => [a.id, a.start]));
+  for (const t of [...db.tx].sort(chrono)) after.set(t, run[t.account] = (run[t.account] ?? 0) + signed(t));
+  const list = db.tx.filter(t => !$('#txFilter').value || t.account === $('#txFilter').value).sort((a, b) => chrono(b, a));
   $('#txList').innerHTML = list.length ? list.map(t => `
     <tr><td><div class="who">${avatar(t.cat)}<div style="min-width:0"><b title="${esc(t.note)}">${esc(t.note || t.cat)}</b>
       <select class="cat" data-cat-tx="${t.id}" aria-label="Kategorie">${catOpts.replace(`<option>${esc(t.cat)}</option>`, `<option selected>${esc(t.cat)}</option>`)}</select></div></div></td>
     <td class="hide-sm label">${esc(accName[t.account] || '–')}</td>
-    <td class="hide-sm label">${new Date(t.date).toLocaleDateString('de-DE')}</td>
-    <td class="num ${t.kind === 'in' ? 'pos' : 'neg'}">${eur(signed(t))}</td>
+    <td class="label">${deDate(t.date)}</td>
+    <td class="num"><b class="${t.kind === 'in' ? 'pos' : 'neg'}">${eur(signed(t))}</b>
+      <small class="label" style="display:block;font-size:11px" title="Kontostand nach dieser Buchung">Stand: ${eur(after.get(t))}</small></td>
     <td class="num"><button class="link del" data-del-tx="${t.id}" aria-label="Buchung löschen">✕</button></td></tr>`).join('')
     : '<tr><td colspan="5" class="empty">Noch keine Buchungen.</td></tr>';
 
@@ -837,7 +844,7 @@ $('#pdfForm').file.onchange = async e => {
 function renderPdfPreview() {
   $('#pdfRows').innerHTML = pdfRows.map((r, i) => `
     <tr class="${r.sure ? '' : 'unsure'}"><td><input type="checkbox" data-pdf-on="${i}" ${r.off ? '' : 'checked'} aria-label="Übernehmen"></td>
-    <td class="label">${new Date(r.date).toLocaleDateString('de-DE')}</td><td>${esc(r.note)}</td>
+    <td class="label">${deDate(r.date)}</td><td>${esc(r.note)}</td>
     <td class="num ${r.amount > 0 ? 'pos' : 'neg'}">${eur(r.amount)}</td>
     <td class="num"><button type="button" class="link" data-pdf-flip="${i}" title="Einnahme/Ausgabe tauschen">±</button></td></tr>`).join('');
 }
