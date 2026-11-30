@@ -64,6 +64,7 @@
   td, th { padding:12px 6px; border-bottom:1px solid var(--line); text-align:left; }
   tbody tr:last-child td { border-bottom:none; }
   tbody tr:hover td { background:var(--soft); }
+  tr.mhead td { background:var(--soft); font-size:13px; padding:9px 8px; position:sticky; top:0; z-index:1; }
   td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
   td.num.pos, td.num.neg { font-weight:600; }
   .who { display:flex; align-items:center; gap:12px; min-width:0; }
@@ -245,7 +246,9 @@
     </div>
     <div class="card">
       <div class="row" style="margin-top:0"><h2>Alle Buchungen</h2>
-        <select id="txFilter"><option value="">Alle Konten</option></select></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <select id="txMonth" aria-label="Monat"><option value="">Alle Monate</option></select>
+          <select id="txFilter" aria-label="Konto"><option value="">Alle Konten</option></select></div></div>
       <p class="label" style="margin-top:0">Kategorie ändern: Die App merkt sich das für alle Buchungen mit diesem Empfänger.
         <button type="button" class="link del" id="delAllTx" style="float:right">🗑 Alle Buchungen löschen</button></p>
       <table><thead><tr><th>Empfänger &amp; Kategorie</th><th class="hide-sm">Konto</th><th>Datum</th><th class="num">Betrag / Stand</th><th></th></tr></thead><tbody id="txList"></tbody></table>
@@ -325,6 +328,7 @@ const eur = c => (c / 100).toLocaleString('de-DE', { style: 'currency', currency
 const esc = s => String(s ?? '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 const today = () => new Date().toLocaleDateString('sv'); // lokales YYYY-MM-DD
 const monthKey = d => d.slice(0, 7);
+const monthLabel = k => new Date(k + '-15T12:00').toLocaleString('de-DE', { month: 'long', year: 'numeric' });
 const deDate = d => d.split('-').reverse().join('.'); // "2026-11-28" -> "28.11.2026", ohne Zeitzonen-Umrechnung
 
 // ---- Kategorien ----
@@ -480,8 +484,18 @@ function render() {
   const chrono = (a, b) => a.date.localeCompare(b.date) || pos.get(a) - pos.get(b);
   const after = new Map(), run = Object.fromEntries(db.accounts.map(a => [a.id, a.start]));
   for (const t of [...db.tx].sort(chrono)) after.set(t, run[t.account] = (run[t.account] ?? 0) + signed(t));
-  const list = db.tx.filter(t => !$('#txFilter').value || t.account === $('#txFilter').value).sort((a, b) => chrono(b, a));
-  $('#txList').innerHTML = list.length ? list.map(t => `
+  // Filter Konto + Monat; Liste nach Monaten gegliedert (Überschrift mit Monatssumme)
+  const accF = $('#txFilter').value, base = db.tx.filter(t => !accF || t.account === accF);
+  const monthsHave = [...new Set(base.map(t => monthKey(t.date)))].sort().reverse();
+  const mv = $('#txMonth').value;
+  $('#txMonth').innerHTML = '<option value="">Alle Monate</option>' + monthsHave.map(k => `<option value="${k}">${monthLabel(k)}</option>`).join('');
+  $('#txMonth').value = monthsHave.includes(mv) ? mv : '';
+  const list = base.filter(t => !$('#txMonth').value || monthKey(t.date) === $('#txMonth').value).sort((a, b) => chrono(b, a));
+  const mSum = {};
+  for (const t of list) { const s = mSum[monthKey(t.date)] ||= { inc: 0, out: 0 }; t.kind === 'in' ? s.inc += t.amount : s.out += t.amount; }
+  $('#txList').innerHTML = list.length ? list.map((t, i) => (i && monthKey(list[i - 1].date) === monthKey(t.date) ? '' : `
+    <tr class="mhead"><td colspan="5"><div class="row" style="margin:0"><b>${monthLabel(monthKey(t.date))}</b>
+      <span><span class="pos">+${eur(mSum[monthKey(t.date)].inc)}</span> · <span class="neg">−${eur(mSum[monthKey(t.date)].out)}</span></span></div></td></tr>`) + `
     <tr><td><div class="who">${avatar(t.cat)}<div style="min-width:0"><b title="${esc(t.note)}">${esc(t.note || t.cat)}</b>
       <select class="cat" data-cat-tx="${t.id}" aria-label="Kategorie">${catOpts.replace(`<option>${esc(t.cat)}</option>`, `<option selected>${esc(t.cat)}</option>`)}</select></div></div></td>
     <td class="hide-sm label">${esc(accName[t.account] || '–')}</td>
@@ -608,14 +622,17 @@ document.addEventListener('change', e => {
 });
 
 $('#txFilter').onchange = render;
-// Löscht alle Buchungen – bzw. nur die des gewählten Kontos, wenn oben ein Konto gefiltert ist
+$('#txMonth').onchange = render;
+// Löscht alle angezeigten Buchungen – also gefiltert nach Konto und/oder Monat, wenn oben gewählt
 $('#delAllTx').onclick = () => {
-  const acc = $('#txFilter').value, hit = db.tx.filter(t => !acc || t.account === acc);
-  if (!hit.length) return alert('Keine Buchungen vorhanden.');
-  const where = acc ? ` von „${db.accounts.find(a => a.id === acc).name}“` : '';
-  if (!confirm(`Alle ${hit.length} Buchungen${where} löschen?\n\nKonten, Sparziele und gelernte Kategorien bleiben erhalten. ` +
+  const acc = $('#txFilter').value, mon = $('#txMonth').value;
+  const hitFn = t => (!acc || t.account === acc) && (!mon || monthKey(t.date) === mon);
+  const n = db.tx.filter(hitFn).length;
+  if (!n) return alert('Keine Buchungen vorhanden.');
+  const where = (acc ? ` von „${db.accounts.find(a => a.id === acc).name}“` : '') + (mon ? ` aus ${monthLabel(mon)}` : '');
+  if (!confirm(`Alle ${n} Buchungen${where} löschen?\n\nKonten, Sparziele und gelernte Kategorien bleiben erhalten. ` +
     (Sync.user ? 'Die Löschung wird auch auf deine anderen Geräte übertragen. ' : '') + 'Das kann nicht rückgängig gemacht werden – vorher ggf. ein Backup exportieren.')) return;
-  db.tx = db.tx.filter(t => acc && t.account !== acc); save();
+  db.tx = db.tx.filter(t => !hitFn(t)); save();
 };
 $('#period').onchange = render;
 
