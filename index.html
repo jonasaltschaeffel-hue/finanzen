@@ -157,7 +157,7 @@
 <main>
   <section id="overview" class="active">
     <h1 class="title">Übersicht</h1>
-    <div class="card hero"><div class="label">Gesamtvermögen</div><div class="big" id="sumTotal"></div><div class="chips" id="accChips"></div></div>
+    <div class="card hero"><div class="label">Gesamtvermögen</div><div class="big" id="sumTotal"></div><div class="label" id="sumFree" style="margin-top:4px"></div><div class="chips" id="accChips"></div></div>
     <div class="card" id="sepCard" hidden>
       <div class="row" style="margin-top:0"><h2>Separat geführt</h2><b class="big" id="sepTotal" style="margin:0"></b></div>
       <p class="label" style="margin-top:0">Liegt auf deinen Konten, zählt aber nicht zum Gesamtvermögen und nicht zu Einnahmen/Ausgaben.</p>
@@ -400,6 +400,8 @@ function toCents(str) {
   return Math.round(parseFloat(s) * 100);
 }
 
+// Für Sparziele zurückgelegtes Geld je Konto (Reservierung, keine Bankbewegung)
+const reservedOn = id => db.goals.reduce((s, g) => s + ((g.parts || {})[id] || 0), 0);
 const signed = t => t.kind === 'in' ? t.amount : -t.amount;
 const balance = acc => acc.start + db.tx.filter(t => t.account === acc.id).reduce((s, t) => s + signed(t), 0);
 
@@ -455,6 +457,8 @@ function render() {
   const total = db.accounts.filter(a => !sep(a)).reduce((s, a) => s + val(a), 0);
   const cur = monthFlow(own, curKey);
   $('#sumTotal').textContent = eur(total);
+  const resTotal = db.accounts.filter(a => !sep(a)).reduce((s, a) => s + reservedOn(a.id), 0);
+  $('#sumFree').textContent = resTotal ? `davon für Sparziele zurückgelegt: ${eur(resTotal)} · frei verfügbar: ${eur(total - resTotal)}` : '';
   $('#accChips').innerHTML = db.accounts.filter(a => top(a) && !sep(a)).map(a => `<span class="chip">${esc(a.name)} · ${eur(groupBal(a))}</span>`).join('');
   const sepAccs = real.filter(sep);
   $('#sepCard').hidden = !sepAccs.length;
@@ -478,7 +482,8 @@ function render() {
 
   // Konten: Karten für Hauptkonten/Ordner mit Unterkonten. Umhängen per Drag & Drop oder Auswahl "Unterkonto von …".
   const tops = db.accounts.filter(top);
-  const heldNote = a => held(a.id) ? `<div class="label" style="font-size:12px">Bank: ${eur(balance(a))} · davon nicht deins: ${holds(a.id).map(h => `${esc(h.name)} ${eur(balance(h))}`).join(', ')}</div>` : '';
+  const heldNote = a => (held(a.id) ? `<div class="label" style="font-size:12px">Bank: ${eur(balance(a))} · davon nicht deins: ${holds(a.id).map(h => `${esc(h.name)} ${eur(balance(h))}`).join(', ')}</div>` : '')
+    + (reservedOn(a.id) ? `<div class="label" style="font-size:12px">🎯 für Sparziele zurückgelegt: ${eur(reservedOn(a.id))} · frei: ${eur(val(a) - reservedOn(a.id))}</div>` : '');
   const ctl = a => `<div class="acc-ctl">
       <select data-acc-parent="${a.id}" aria-label="Oberkonto" ${kids(a.id).length ? 'disabled title="Hat selbst Unterkonten"' : ''}>
         <option value="">Eigenständig</option>${tops.filter(p => p.id !== a.id).map(p => `<option value="${p.id}" ${a.parent === p.id ? 'selected' : ''}>in ${esc(p.name)}</option>`).join('')}</select>
@@ -582,7 +587,9 @@ function render() {
       <div class="big" style="margin-top:14px">${eur(g.saved)} <span class="label">von ${eur(g.target)}</span></div>
       <div class="bar" style="margin:10px 0 6px"><div style="width:${pct}%"></div></div>
       <div class="label">${pct.toFixed(0)} %${hint ? ' · ' + hint : ''}</div>
+      ${Object.keys(g.parts || {}).length ? `<div class="label" style="font-size:12px;margin-top:4px">liegt auf: ${Object.entries(g.parts).map(([k, v]) => `${esc(accName[k] || 'gelöschtes Konto')} ${eur(v)}`).join(', ')}</div>` : ''}
       <form data-goal="${g.id}" style="margin-top:14px"><label style="flex:1">Betrag (€)<input name="amount" required inputmode="decimal"></label>
+        <label style="flex:1">Konto<select name="acc"><option value="">– ohne Konto –</option>${real.filter(a => !sep(a)).map(a => `<option value="${a.id}">${esc(label(a))} (frei ${eur(val(a) - reservedOn(a.id))})</option>`).join('')}</select></label>
         <button class="primary" name="dir" value="1">Einzahlen</button><button class="link" name="dir" value="-1">Entnehmen</button></form>
     </div>`;
   }).join('') : '<div class="card empty">Noch keine Sparziele.</div>';
@@ -647,8 +654,27 @@ $('#goalForm').onsubmit = e => {
 document.addEventListener('submit', e => {
   const gid = e.target.dataset.goal; if (!gid) return;
   e.preventDefault(); const amount = readAmount(e.target, 'amount'); if (amount === null) return;
-  const g = db.goals.find(x => x.id === gid);
-  g.saved = Math.max(0, g.saved + Math.abs(amount) * Number(e.submitter.value)); save();
+  const g = db.goals.find(x => x.id === gid), acc = e.target.acc.value, amt = Math.abs(amount), dir = Number(e.submitter.value);
+  g.parts ||= {};
+  if (dir > 0) {
+    if (acc) {
+      const a = db.accounts.find(x => x.id === acc), free = balance(a) - reservedOn(acc);
+      if (amt > free && !confirm(`Auf „${a.name}“ sind nur ${eur(free)} frei. Trotzdem ${eur(amt)} zurücklegen?`)) return;
+      g.parts[acc] = (g.parts[acc] || 0) + amt;
+    }
+    g.saved += amt;
+  } else {
+    let take = Math.min(amt, g.saved);
+    if (acc) { take = Math.min(take, g.parts[acc] || 0); g.parts[acc] = (g.parts[acc] || 0) - take; }
+    else { // zuerst nicht zugeordnetes Geld, dann der Reihe nach von den Konten
+      let rest = take - Math.max(0, g.saved - Object.values(g.parts).reduce((s, v) => s + v, 0));
+      for (const k in g.parts) { const d = Math.min(rest, g.parts[k]); g.parts[k] -= d; rest -= d; }
+    }
+    g.saved -= take;
+    if (take < amt) alert(`Es wurden nur ${eur(take)} entnommen – mehr liegt dort nicht.`);
+  }
+  for (const k in g.parts) if (g.parts[k] <= 0) delete g.parts[k];
+  save();
 });
 
 document.addEventListener('click', e => {
@@ -1216,7 +1242,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Neue App-Version: sw.js nie aus dem Cache laden; übernimmt ein neuer Service Worker, solange gesperrt, einmal neu laden
-const APP_VERSION = '2026-11-30 · 12';
+const APP_VERSION = '2026-11-30 · 13';
 $('#appVersion').textContent = $('#lockVersion').textContent = 'App-Version ' + APP_VERSION;
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update());
