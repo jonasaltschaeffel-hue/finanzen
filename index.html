@@ -261,6 +261,11 @@
       <p class="label" style="margin-top:0">Kategorie ändern: Die App merkt sich das für alle Buchungen mit diesem Empfänger.
         <span style="float:right"><button type="button" class="link" id="recat">🔁 Kategorien neu erkennen</button>
         <button type="button" class="link del" id="delAllTx">🗑 Alle Buchungen löschen</button></span></p>
+      <form id="ownNamesForm" style="margin-bottom:12px">
+        <label style="flex:1">Dein Name – Überweisungen an/von dir selbst zählen als Umbuchung (mehrere mit Komma)
+          <input name="names" autocomplete="off" placeholder="z. B. Max Mustermann"></label>
+        <button class="primary">Speichern</button>
+      </form>
       <table><thead><tr><th>Empfänger &amp; Kategorie</th><th class="hide-sm">Konto</th><th>Datum</th><th class="num">Betrag / Stand</th><th></th></tr></thead><tbody id="txList"></tbody></table>
     </div>
   </section>
@@ -351,13 +356,13 @@ const CATS = {
 // shortcut: feste Stichwortliste – bei Bedarf hier Händler ergänzen; Korrekturen lernt die App über db.rules.
 const RULES = [
   ['Restaurant & Lieferdienst', 'lieferando|wolt|uber eats|mcdonald|burger king|kfc|subway|starbucks|domino|vapiano|restaurant|pizzeria|imbiss|döner|doener|bistro|cafe|café'],
-  ['Lebensmittel', 'rewe|edeka|aldi|lidl|netto|penny|kaufland|norma|tegut|globus|alnatura|denns|bio company|bäckerei|baeckerei|metzgerei|supermarkt|flink|getir|picnic'],
+  ['Lebensmittel', 'rewe|edeka|aldi|lidl|netto|metro|penny|kaufland|norma|tegut|globus|alnatura|denns|bio company|bäckerei|baeckerei|metzgerei|supermarkt|flink|getir|picnic'],
   ['Abos & Verträge', 'netflix|spotify|amazon prime|prime video|disney|apple\\.com|itunes|youtube|dazn|sky|telekom|vodafone|o2|telefonica|1&1|congstar|mcfit|fitx|urban sports|fitness|gym|chatgpt|openai|adobe|microsoft'],
   ['Wohnen', 'miete|nebenkosten|hausverwaltung|vonovia|stadtwerke|strom|gasag|e\\.on|eon|vattenfall|enbw|rundfunk|ard zdf|ikea'],
   ['Mobilität', 'deutsche bahn|db vertrieb|db fernverkehr|bahn|aral|shell|esso|jet tankstelle|tankstelle|totalenergies|bvg|mvg|hvv|vrr|kvb|rmv|flixbus|uber|bolt|free now|tier|lime|parken|parkhaus|deutschlandticket|adac'],
   ['Versicherungen', 'versicherung|allianz|huk|axa|ergo|debeka|generali|signal iduna|krankenkasse|techniker|aok|barmer'],
   ['Drogerie', 'dm-drogerie|dm drogerie|rossmann|müller drogerie|douglas'],
-  ['Shopping', 'amazon|zalando|otto|ebay|mediamarkt|media markt|saturn|h&m|primark|zara|about you|decathlon|thalia|tchibo|temu|shein'],
+  ['Shopping', 'amazon|tedi|action|kik|woolworth|zalando|otto|ebay|mediamarkt|media markt|saturn|h&m|primark|zara|about you|decathlon|thalia|tchibo|temu|shein'],
   ['Gesundheit', 'apotheke|arzt|zahnarzt|praxis|docmorris|klinik|optiker|fielmann'],
   ['Freizeit', 'kino|cinemaxx|steam|playstation|nintendo|eventim|theater|museum|zoo|schwimmbad|booking\\.com|airbnb|hotel'],
   ['Bargeld', 'geldautomat|bargeld|atm|auszahlung'],
@@ -367,6 +372,9 @@ const payeeOf = note => String(note).split(' · ')[0].trim().toLowerCase();
 function autoCat(note, kind) {
   const learned = db?.rules[payeeOf(note)];
   if (learned) return learned;
+  // Überweisung an/von dir selbst (Name aus den Einstellungen, alle Wörter müssen vorkommen) = Umbuchung
+  const low = String(note).toLowerCase();
+  if ((db?.ownNames || []).some(n => n.split(/\s+/).every(w => low.includes(w)))) return 'Umbuchung';
   // Geld zwischen eigenen Konten (z. B. Girokonto <-> Tagesgeld) ist weder Einnahme noch Ausgabe
   if (/(^|[^a-zäöü])(to|from) (eur |usd )?(savings|current|pocket|vault|flexible)|savings vault|top-up|aufladung|revolut|trade republic|sparkonto|tagesgeld|ersparnis|spartopf|savings|umbuchung|übertrag (auf|von)|eigenes konto|zwischen eigenen|tresor|instant access/i.test(note)) return 'Umbuchung';
   if (kind === 'in') return /gehalt|lohn|bezüge|bezuege|besoldung/i.test(note) ? 'Gehalt' : 'Einnahmen';
@@ -496,6 +504,7 @@ function render() {
   const f = $('#txFilter').value;
   $('#txFilter').innerHTML = '<option value="">Alle Konten</option>' + opts;
   $('#txFilter').value = accName[f] ? f : '';
+  if (document.activeElement !== $('#ownNamesForm').names) $('#ownNamesForm').names.value = (db.ownNames || []).join(', ');
   const cats = allCats();
   $('#catList').innerHTML = cats.map(c => `<option>${esc(c)}</option>`).join('');
 
@@ -671,6 +680,12 @@ document.addEventListener('change', e => {
 
 $('#txFilter').onchange = render;
 $('#txMonth').onchange = render;
+$('#ownNamesForm').onsubmit = e => {
+  e.preventDefault();
+  db.ownNames = e.target.names.value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+  const n = recategorize(); save();
+  alert(`Gespeichert. ${n} Buchungen neu eingeordnet.`);
+};
 $('#recat').onclick = () => { const n = recategorize(); save(); alert(n ? `${n} Buchungen neu eingeordnet.` : 'Alles ist bereits richtig eingeordnet.'); };
 // Löscht alle angezeigten Buchungen – also gefiltert nach Konto und/oder Monat, wenn oben gewählt
 $('#delAllTx').onclick = () => {
@@ -763,6 +778,7 @@ $('#csvForm').file.onchange = async e => {
   }
   // Revolut & Co.: Spalte "Product/Produkt" (z. B. Current / Savings) -> je Produkt ein Zielkonto wählen
   csv.pcol = csv.header.findIndex(x => /^(product|produkt)$/i.test(x.trim()));
+  csv.bcol = csv.header.findIndex(x => /^(kontostand|balance|saldo( nach buchung)?)$/i.test(x.trim()));
   const products = csv.pcol >= 0 ? [...new Set(csv.rows.map(r => r[csv.pcol]).filter(Boolean))] : [];
   const accOpts = $('#csvAcc').innerHTML;
   $('#csvProducts').innerHTML = products.length > 1 ? products.map(p => `
@@ -788,13 +804,22 @@ $('#csvMapForm').onsubmit = e => {
   const byAcc = {}; let bad = 0;
   for (const r of csv.rows) {
     const date = toISODate(r[col('date')]), amount = toCents(r[col('amount')]);
-    // Revolut exportiert auch stornierte/abgelehnte Zahlungen
-    if (!date || amount === null || amount === 0 || r.some(c => /^(reverted|declined|failed)$/i.test(c))) { bad++; continue; }
-    (byAcc[target[r[csv.pcol]] || account] ||= []).push({ date, amount, note: [r[col('payee')], r[col('purpose')]].filter(Boolean).join(' · ') });
+    // Revolut exportiert auch stornierte/abgelehnte Zahlungen (englisch oder deutsch)
+    if (!date || amount === null || amount === 0 || r.some(c => /^(reverted|declined|failed|rückgängig gemacht|abgelehnt|fehlgeschlagen|storniert)$/i.test(c))) { bad++; continue; }
+    (byAcc[target[r[csv.pcol]] || account] ||= []).push({ date, amount, note: [r[col('payee')], r[col('purpose')]].filter(Boolean).join(' · '),
+      bal: csv.bcol >= 0 ? toCents(r[csv.bcol]) : null });
   }
-  let added = 0, dup = 0;
-  for (const [acc, rows] of Object.entries(byAcc)) { const res = addRows(acc, rows); added += res.added; dup += res.dup; }
-  $('#csvInfo').textContent = `${added} importiert und automatisch kategorisiert, ${dup} schon vorhanden, ${bad} ungültige oder stornierte Zeilen übersprungen.`;
+  let added = 0, dup = 0, startInfo = '';
+  for (const [acc, rows] of Object.entries(byAcc)) {
+    // Neues, leeres Konto + Datei mit Kontostand-Spalte: Anfangssaldo = Stand nach der ältesten Buchung minus deren Betrag
+    const a = db.accounts.find(x => x.id === acc);
+    if (a && !db.tx.some(t => t.account === acc) && rows.length) {
+      const first = rows[0].date <= rows[rows.length - 1].date ? rows[0] : rows[rows.length - 1]; // Datei auf- oder absteigend sortiert
+      if (first.bal !== null) { a.start = first.bal - first.amount; startInfo += ` Anfangssaldo von „${a.name}“ aus der Kontostand-Spalte auf ${eur(a.start)} gesetzt.`; }
+    }
+    const res = addRows(acc, rows); added += res.added; dup += res.dup;
+  }
+  $('#csvInfo').textContent = `${added} importiert und automatisch kategorisiert, ${dup} schon vorhanden, ${bad} ungültige oder stornierte Zeilen übersprungen.` + startInfo;
   $('#csvForm').reset(); csv = null; $('#csvMap').hidden = true;
 };
 
@@ -1179,7 +1204,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Neue App-Version: sw.js nie aus dem Cache laden; übernimmt ein neuer Service Worker, solange gesperrt, einmal neu laden
-const APP_VERSION = '2026-11-30 · 10';
+const APP_VERSION = '2026-11-30 · 11';
 $('#appVersion').textContent = $('#lockVersion').textContent = 'App-Version ' + APP_VERSION;
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update());
