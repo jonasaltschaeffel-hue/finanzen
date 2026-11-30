@@ -257,7 +257,8 @@
           <select id="txMonth" aria-label="Monat"><option value="">Alle Monate</option></select>
           <select id="txFilter" aria-label="Konto"><option value="">Alle Konten</option></select></div></div>
       <p class="label" style="margin-top:0">Kategorie ändern: Die App merkt sich das für alle Buchungen mit diesem Empfänger.
-        <button type="button" class="link del" id="delAllTx" style="float:right">🗑 Alle Buchungen löschen</button></p>
+        <span style="float:right"><button type="button" class="link" id="recat">🔁 Kategorien neu erkennen</button>
+        <button type="button" class="link del" id="delAllTx">🗑 Alle Buchungen löschen</button></span></p>
       <table><thead><tr><th>Empfänger &amp; Kategorie</th><th class="hide-sm">Konto</th><th>Datum</th><th class="num">Betrag / Stand</th><th></th></tr></thead><tbody id="txList"></tbody></table>
     </div>
   </section>
@@ -365,7 +366,7 @@ function autoCat(note, kind) {
   const learned = db?.rules[payeeOf(note)];
   if (learned) return learned;
   // Geld zwischen eigenen Konten (z. B. Girokonto <-> Tagesgeld) ist weder Einnahme noch Ausgabe
-  if (/(^|[^a-zäöü])(to|from) (eur |usd )?(savings|current|pocket|vault|flexible)|savings vault|top-up|aufladung|revolut|trade republic|sparkonto|tagesgeld|umbuchung|übertrag (auf|von)|eigenes konto|zwischen eigenen|tresor|instant access/i.test(note)) return 'Umbuchung';
+  if (/(^|[^a-zäöü])(to|from) (eur |usd )?(savings|current|pocket|vault|flexible)|savings vault|top-up|aufladung|revolut|trade republic|sparkonto|tagesgeld|ersparnis|spartopf|savings|umbuchung|übertrag (auf|von)|eigenes konto|zwischen eigenen|tresor|instant access/i.test(note)) return 'Umbuchung';
   if (kind === 'in') return /gehalt|lohn|bezüge|bezuege|besoldung/i.test(note) ? 'Gehalt' : 'Einnahmen';
   return RULES.find(([, re]) => re.test(note))?.[0] || 'Sonstiges';
 }
@@ -668,6 +669,7 @@ document.addEventListener('change', e => {
 
 $('#txFilter').onchange = render;
 $('#txMonth').onchange = render;
+$('#recat').onclick = () => { const n = recategorize(); save(); alert(n ? `${n} Buchungen neu eingeordnet.` : 'Alles ist bereits richtig eingeordnet.'); };
 // Löscht alle angezeigten Buchungen – also gefiltert nach Konto und/oder Monat, wenn oben gewählt
 $('#delAllTx').onclick = () => {
   const acc = $('#txFilter').value, mon = $('#txMonth').value;
@@ -808,8 +810,35 @@ function addRows(account, rows) {
     db.tx.push({ id: id(), date, kind, amount: Math.abs(amount), account, cat: autoCat(note, kind), note });
     added++;
   }
+  markTransfers();
   save();
   return { added, dup };
+}
+
+// Umbuchung am Betrag erkennen: gleicher Tag, gleicher Betrag, einmal Ausgang und einmal Eingang auf zwei
+// verschiedenen eigenen Konten – unabhängig vom Buchungstext. Vom Nutzer gelernte Kategorien haben Vorrang.
+function markTransfers() {
+  const manual = t => db.rules[payeeOf(t.note)] && db.rules[payeeOf(t.note)] !== 'Umbuchung';
+  const ins = {};
+  for (const t of db.tx) if (t.kind === 'in' && !manual(t)) (ins[`${t.date}|${t.amount}`] ||= []).push(t);
+  let n = 0;
+  for (const t of db.tx) {
+    if (t.kind !== 'out' || manual(t)) continue;
+    const pool = ins[`${t.date}|${t.amount}`] || [], i = pool.findIndex(x => x.account !== t.account);
+    if (i < 0) continue;
+    const [m] = pool.splice(i, 1);
+    for (const x of [t, m]) if (x.cat !== 'Umbuchung') { x.cat = 'Umbuchung'; n++; }
+  }
+  return n;
+}
+// Bestehende Buchungen neu einordnen: nur automatisch vergebene Standard-Kategorien bzw. neu erkannte Umbuchungen
+function recategorize() {
+  let n = 0;
+  for (const t of db.tx) {
+    const c = autoCat(t.note, t.kind);
+    if (c !== t.cat && (c === 'Umbuchung' || ['Sonstiges', 'Einnahmen'].includes(t.cat))) { t.cat = c; n++; }
+  }
+  return n + markTransfers();
 }
 
 // ---- PDF-Kontoauszug ----
@@ -1086,6 +1115,8 @@ function openApp() {
     ? 'Deine Daten werden auf dem Gerät verschlüsselt und so mit deinen anderen Geräten abgeglichen. In der Cloud liegt nur der verschlüsselte Tresor.'
     : 'Deine Daten liegen nur auf diesem Gerät, verschlüsselt mit deinem Passwort. Richte den Sync ein, um sie auch auf anderen Geräten zu nutzen.';
   $('#syncSetup').hidden = !!Sync.user;
+  // einmalige Nachbesserung alter Daten (Umbuchungs-Erkennung kam nachträglich dazu)
+  if ((db._v || 0) < 2) { const n = recategorize(); db._v = 2; if (n) save(); }
   render(); Sync.start();
 }
 
