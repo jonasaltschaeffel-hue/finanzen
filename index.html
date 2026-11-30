@@ -716,14 +716,16 @@ $('#csvMapForm').onsubmit = e => {
   $('#csvForm').reset(); csv = null; $('#csvMap').hidden = true;
 };
 
-// Gemeinsamer Import für CSV und PDF: überspringt Duplikate, kategorisiert automatisch. amount = Cent mit Vorzeichen.
+// Gemeinsamer Import für CSV und PDF: kategorisiert automatisch. amount = Cent mit Vorzeichen.
+// Duplikate werden gezählt statt nur erkannt: Liegt eine Buchung schon 1× vor und steht 2× in der Datei
+// (z. B. zwei gleiche Einkäufe am selben Tag), kommt genau die zweite dazu. Erneuter Import derselben Datei fügt nichts hinzu.
 function addRows(account, rows) {
-  const seen = new Set(db.tx.filter(t => t.account === account).map(t => `${t.date}|${signed(t)}|${t.note}`));
+  const have = new Map();
+  for (const t of db.tx) if (t.account === account) { const k = `${t.date}|${signed(t)}|${t.note}`; have.set(k, (have.get(k) || 0) + 1); }
   let added = 0, dup = 0;
   for (const { date, amount, note } of rows) {
     const key = `${date}|${amount}|${note}`;
-    if (seen.has(key)) { dup++; continue; }
-    seen.add(key);
+    if (have.get(key) > 0) { have.set(key, have.get(key) - 1); dup++; continue; }
     const kind = amount > 0 ? 'in' : 'out';
     db.tx.push({ id: id(), date, kind, amount: Math.abs(amount), account, cat: autoCat(note, kind), note });
     added++;
