@@ -232,7 +232,8 @@
     <div class="card">
       <div class="row" style="margin-top:0"><h2>Alle Buchungen</h2>
         <select id="txFilter"><option value="">Alle Konten</option></select></div>
-      <p class="label" style="margin-top:0">Kategorie ändern: Die App merkt sich das für alle Buchungen mit diesem Empfänger.</p>
+      <p class="label" style="margin-top:0">Kategorie ändern: Die App merkt sich das für alle Buchungen mit diesem Empfänger.
+        <button type="button" class="link del" id="delAllTx" style="float:right">🗑 Alle Buchungen löschen</button></p>
       <table><thead><tr><th>Empfänger &amp; Kategorie</th><th class="hide-sm">Konto</th><th class="hide-sm">Datum</th><th class="num">Betrag</th><th></th></tr></thead><tbody id="txList"></tbody></table>
     </div>
   </section>
@@ -551,6 +552,15 @@ document.addEventListener('change', e => {
 });
 
 $('#txFilter').onchange = render;
+// Löscht alle Buchungen – bzw. nur die des gewählten Kontos, wenn oben ein Konto gefiltert ist
+$('#delAllTx').onclick = () => {
+  const acc = $('#txFilter').value, hit = db.tx.filter(t => !acc || t.account === acc);
+  if (!hit.length) return alert('Keine Buchungen vorhanden.');
+  const where = acc ? ` von „${db.accounts.find(a => a.id === acc).name}“` : '';
+  if (!confirm(`Alle ${hit.length} Buchungen${where} löschen?\n\nKonten, Sparziele und gelernte Kategorien bleiben erhalten. ` +
+    (Sync.user ? 'Die Löschung wird auch auf deine anderen Geräte übertragen. ' : '') + 'Das kann nicht rückgängig gemacht werden – vorher ggf. ein Backup exportieren.')) return;
+  db.tx = db.tx.filter(t => acc && t.account !== acc); save();
+};
 $('#period').onchange = render;
 
 // Backup – verschlüsselt mit demselben Passwort (Daten liegen nur auf dem Gerät, Export schützt vor Verlust)
