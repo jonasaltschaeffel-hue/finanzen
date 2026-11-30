@@ -87,6 +87,10 @@
   .accs { display:grid; grid-template-columns:repeat(auto-fill, minmax(220px,1fr)); gap:18px; }
   .accs .card { margin:0; }
   .acc-ctl { display:flex; gap:8px; align-items:center; margin-top:12px; }
+  [draggable="true"] { cursor:grab; }
+  .dropzone { grid-column:1/-1; display:none; border:2px dashed var(--line); border-radius:14px; padding:14px; text-align:center; color:var(--muted); font-size:13px; }
+  .dragging .dropzone { display:block; }
+  .over { outline:2px dashed var(--accent); outline-offset:3px; }
   .acc-ctl select { flex:1; padding:5px 8px; font-size:12px; }
   label.chk { flex-direction:row; align-items:center; gap:6px; font-size:12px; }
   .subs { margin-top:12px; border-top:1px solid var(--line); padding-top:4px; font-size:14px; }
@@ -195,7 +199,9 @@
         <label>Unterkonto von<select name="parent" id="accParent"></select></label>
         <label class="chk" title="Zählt nicht zum Gesamtvermögen und nicht in Einnahmen/Ausgaben"><input type="checkbox" name="separate">separat anzeigen</label>
         <button class="primary">Hinzufügen</button>
+        <button type="button" class="link" id="addFolder">📁 Hauptkonto als Ordner anlegen</button>
       </form>
+      <p class="label" style="margin-bottom:0">Tipp: Konten lassen sich per Drag &amp; Drop in ein Hauptkonto ziehen (am Handy über „in …“ unter dem Konto).</p>
     </div>
     <div class="accs" id="accList"></div>
   </section>
@@ -418,22 +424,27 @@ function render() {
   const sep = a => !!(a.separate || byId[a.parent]?.separate);
   const label = a => top(a) ? a.name : `${byId[a.parent].name} › ${a.name}`;
   const accName = Object.fromEntries(db.accounts.map(a => [a.id, label(a)]));
-  const groupBal = a => balance(a) + kids(a.id).filter(k => sep(k) === sep(a)).reduce((s, k) => s + balance(k), 0);
+  // Separates Geld, das physisch auf einem privaten Konto liegt (heldIn), wird dort als "nicht frei" abgezogen
+  const holds = id => db.accounts.filter(s => sep(s) && s.heldIn === id && byId[id] && !sep(byId[id]));
+  const held = id => holds(id).reduce((s, h) => s + balance(h), 0);
+  const val = a => sep(a) ? balance(a) : balance(a) - held(a.id);
+  const groupBal = a => val(a) + kids(a.id).filter(k => sep(k) === sep(a)).reduce((s, k) => s + val(k), 0);
   const ordered = db.accounts.filter(top).flatMap(a => [a, ...kids(a.id)]);
+  const real = ordered.filter(a => !a.group); // Ordner haben kein eigenes Geld und keine Buchungen
   const sepIds = new Set(db.accounts.filter(sep).map(a => a.id));
   // Statistik/Monatsfluss: ohne separat geführte Konten und ohne Umbuchungen zwischen eigenen Konten
   const own = db.tx.filter(t => !sepIds.has(t.account) && t.cat !== 'Umbuchung');
   const curKey = monthKey(today());
 
   // Übersicht
-  const total = db.accounts.filter(a => !sep(a)).reduce((s, a) => s + balance(a), 0);
+  const total = db.accounts.filter(a => !sep(a)).reduce((s, a) => s + val(a), 0);
   const cur = monthFlow(own, curKey);
   $('#sumTotal').textContent = eur(total);
   $('#accChips').innerHTML = db.accounts.filter(a => top(a) && !sep(a)).map(a => `<span class="chip">${esc(a.name)} · ${eur(groupBal(a))}</span>`).join('');
-  const sepAccs = ordered.filter(sep);
+  const sepAccs = real.filter(sep);
   $('#sepCard').hidden = !sepAccs.length;
   $('#sepTotal').textContent = eur(sepAccs.reduce((s, a) => s + balance(a), 0));
-  $('#sepList').innerHTML = sepAccs.map(a => `<div class="row"><span>${esc(label(a))}</span><b>${eur(balance(a))}</b></div>`).join('');
+  $('#sepList').innerHTML = sepAccs.map(a => `<div class="row"><span>${esc(label(a))}${holds(a.heldIn).includes(a) ? ` <span class="label">· liegt auf ${esc(label(byId[a.heldIn]))}</span>` : ''}</span><b>${eur(balance(a))}</b></div>`).join('');
   $('#sumIn').textContent = eur(cur.inc);
   $('#sumOut').textContent = eur(cur.out);
   $('#sumNet').textContent = eur(cur.inc - cur.out);
@@ -450,28 +461,33 @@ function render() {
   const oc = catList(own.filter(t => monthKey(t.date) === curKey), 1);
   $('#cats').innerHTML = oc.html || '<p class="empty">Noch keine Ausgaben in diesem Monat.</p>';
 
-  // Konten: Hauptkonto-Karten mit Unterkonten; je Konto Auswahl "Unterkonto von …" und Schalter "separat"
+  // Konten: Karten für Hauptkonten/Ordner mit Unterkonten. Umhängen per Drag & Drop oder Auswahl "Unterkonto von …".
   const tops = db.accounts.filter(top);
+  const heldNote = a => held(a.id) ? `<div class="label" style="font-size:12px">Bank: ${eur(balance(a))} · davon nicht deins: ${holds(a.id).map(h => `${esc(h.name)} ${eur(balance(h))}`).join(', ')}</div>` : '';
   const ctl = a => `<div class="acc-ctl">
       <select data-acc-parent="${a.id}" aria-label="Oberkonto" ${kids(a.id).length ? 'disabled title="Hat selbst Unterkonten"' : ''}>
-        <option value="">Eigenständiges Konto</option>${tops.filter(p => p.id !== a.id).map(p => `<option value="${p.id}" ${a.parent === p.id ? 'selected' : ''}>Unterkonto von ${esc(p.name)}</option>`).join('')}</select>
-      <label class="chk"><input type="checkbox" data-acc-sep="${a.id}" ${a.separate ? 'checked' : ''}>separat</label>
-      <button class="link del" data-del-acc="${a.id}" aria-label="Konto ${esc(a.name)} löschen">✕</button></div>`;
-  $('#accList').innerHTML = tops.length ? tops.map(a => {
+        <option value="">Eigenständig</option>${tops.filter(p => p.id !== a.id).map(p => `<option value="${p.id}" ${a.parent === p.id ? 'selected' : ''}>in ${esc(p.name)}</option>`).join('')}</select>
+      ${a.group ? '' : `<label class="chk"><input type="checkbox" data-acc-sep="${a.id}" ${a.separate ? 'checked' : ''}>separat</label>`}
+      <button class="link del" data-del-acc="${a.id}" aria-label="Konto ${esc(a.name)} löschen">✕</button></div>
+    ${sep(a) && !a.group ? `<div class="acc-ctl"><select data-acc-held="${a.id}" aria-label="Geld liegt auf">
+        <option value="">Geld liegt auf: – (nirgends abziehen)</option>${real.filter(p => !sep(p)).map(p => `<option value="${p.id}" ${a.heldIn === p.id ? 'selected' : ''}>Geld liegt auf ${esc(label(p))} → dort abziehen</option>`).join('')}</select></div>` : ''}`;
+  const drag = a => kids(a.id).length ? '' : `draggable="true" data-drag="${a.id}"`;
+  $('#accList').innerHTML = (tops.length ? `<div class="dropzone" data-drop="">Hierher ziehen = eigenständiges Konto</div>` : '') + (tops.length ? tops.map(a => {
     const ks = kids(a.id), n = db.tx.filter(t => t.account === a.id).length, bal = groupBal(a);
-    return `<div class="card"><div class="who"><div class="avatar" style="background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent)">🏦</div>
+    return `<div class="card" data-drop="${a.id}" ${drag(a)}><div class="who"><div class="avatar" style="background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent)">${a.group ? '📁' : '🏦'}</div>
         <b>${esc(a.name)}</b>${sep(a) ? '<span class="tag">separat</span>' : ''}</div>
       <div class="big ${bal < 0 ? 'neg' : ''}" style="margin-top:14px">${eur(bal)}</div>
-      <div class="label">${ks.length ? `Summe aus Hauptkonto und ${ks.length} Unterkonto${ks.length > 1 ? 'n' : ''}` : `${n} Buchungen`}</div>
-      ${ks.length ? `<div class="subs"><div class="row"><span>Hauptkonto</span><b>${eur(balance(a))}</b></div>` + ks.map(k => `
-        <div class="sub"><div class="row"><span>↳ ${esc(k.name)}${sep(k) && !sep(a) ? ' <span class="tag">separat</span>' : ''}</span><b>${eur(balance(k))}</b></div>${ctl(k)}</div>`).join('') + '</div>' : ''}
+      <div class="label">${ks.length ? `Summe aus ${a.group ? '' : 'Hauptkonto und '}${ks.length} ${ks.length > 1 ? 'Unterkonten' : 'Unterkonto'}` : a.group ? 'Leerer Ordner – Konten hierher ziehen' : `${n} Buchungen`}</div>
+      ${ks.length ? heldNote(a) : ''}
+      ${ks.length ? `<div class="subs">${a.group ? '' : `<div class="row"><span>Hauptkonto</span><b>${eur(val(a))}</b></div>`}` + ks.map(k => `
+        <div class="sub" ${drag(k)}><div class="row"><span>↳ ${esc(k.name)}${sep(k) && !sep(a) ? ' <span class="tag">separat</span>' : ''}</span><b>${eur(val(k))}</b></div>${heldNote(k)}${ctl(k)}</div>`).join('') + '</div>' : heldNote(a)}
       ${ctl(a)}</div>`;
-  }).join('') : '<div class="card empty">Noch keine Konten – leg oben dein erstes Konto an.</div>';
+  }).join('') : '<div class="card empty">Noch keine Konten – leg oben dein erstes Konto an.</div>');
   const pv = $('#accParent').value;
   $('#accParent').innerHTML = '<option value="">– keins (eigenständig) –</option>' + tops.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
   if (byId[pv]) $('#accParent').value = pv;
 
-  const opts = ordered.map(a => `<option value="${a.id}">${esc(label(a))}</option>`).join('');
+  const opts = real.map(a => `<option value="${a.id}">${esc(label(a))}</option>`).join('');
   $('#txAcc').innerHTML = opts;
   for (const sel of ['#csvAcc', '#pdfAcc']) { const v = $(sel).value; $(sel).innerHTML = opts; if (accName[v]) $(sel).value = v; }
   const f = $('#txFilter').value;
@@ -573,6 +589,29 @@ $('#accForm').onsubmit = e => {
   e.preventDefault(); const f = e.target; const start = readAmount(f, 'start'); if (start === null) return;
   db.accounts.push({ id: id(), name: f.name.value.trim(), start, parent: f.parent.value || null, separate: f.separate.checked }); f.reset(); save();
 };
+// Ordner = Hauptkonto ohne eigenes Geld, nur Summe seiner Unterkonten
+$('#addFolder').onclick = () => {
+  const name = prompt('Name des Hauptkontos (z. B. Revolut):')?.trim(); if (!name) return;
+  db.accounts.push({ id: id(), name, start: 0, group: true, parent: null }); save();
+};
+// Drag & Drop: Konto auf eine Hauptkonto-Karte ziehen = Unterkonto; auf die Leiste oben = eigenständig
+const canNest = (child, parent) => child && child.id !== parent?.id && !db.accounts.some(a => a.parent === child.id) && (!parent || !db.accounts.find(a => a.id === parent.parent));
+$('#accList').addEventListener('dragstart', e => {
+  const el = e.target.closest('[data-drag]'); if (!el) return;
+  e.dataTransfer.setData('text/plain', el.dataset.drag); e.dataTransfer.effectAllowed = 'move';
+  e.stopPropagation(); $('#accList').classList.add('dragging');
+});
+$('#accList').addEventListener('dragend', () => { $('#accList').classList.remove('dragging'); document.querySelectorAll('.over').forEach(x => x.classList.remove('over')); });
+$('#accList').addEventListener('dragover', e => {
+  const t = e.target.closest('[data-drop]'); if (!t) return;
+  e.preventDefault(); document.querySelectorAll('.over').forEach(x => x !== t && x.classList.remove('over')); t.classList.add('over');
+});
+$('#accList').addEventListener('drop', e => {
+  const t = e.target.closest('[data-drop]'); if (!t) return; e.preventDefault();
+  const child = db.accounts.find(a => a.id === e.dataTransfer.getData('text/plain')), parent = db.accounts.find(a => a.id === t.dataset.drop);
+  if (!canNest(child, parent)) return alert('Das geht nicht: Konten mit eigenen Unterkonten können nicht verschachtelt werden.');
+  child.parent = parent ? parent.id : null; save();
+});
 
 $('#txForm').onsubmit = e => {
   e.preventDefault(); const f = e.target;
@@ -611,9 +650,11 @@ document.addEventListener('click', e => {
 
 // Konto umhängen (Unterkonto von …) bzw. als separat markieren
 document.addEventListener('change', e => {
-  const d = e.target.dataset, a = db.accounts.find(x => x.id === (d.accParent ?? d.accSep));
+  const d = e.target.dataset, a = db.accounts.find(x => x.id === (d.accParent ?? d.accSep ?? d.accHeld));
   if (!a) return;
-  if (d.accParent !== undefined) a.parent = e.target.value || null; else a.separate = e.target.checked;
+  if (d.accParent !== undefined) a.parent = e.target.value || null;
+  else if (d.accHeld !== undefined) a.heldIn = e.target.value || null;
+  else a.separate = e.target.checked;
   save();
 });
 // Kategorie ändern -> für diesen Empfänger merken und auf alle seine Buchungen anwenden
