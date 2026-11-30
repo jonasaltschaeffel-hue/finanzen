@@ -1,0 +1,8 @@
+# Niemals persönliche Finanzdaten ins Repository
+*.csv
+*.pdf
+finanzen-backup*.json
+*.xlsx
+
+# Lokale Werkzeug-Einstellungen
+.claude/
