@@ -98,6 +98,7 @@
   .sub .acc-ctl { margin-top:4px; }
   .tag.club { background:color-mix(in srgb, #0d9488 18%, transparent); color:#0f766e; }
   .clubbtn { opacity:.35; filter:grayscale(1); } .clubbtn.on { opacity:1; filter:none; }
+  .chip small { opacity:.85; font-size:11px; }
   .tag { display:inline-block; font-size:11px; font-weight:600; padding:2px 8px; border-radius:99px; margin-left:6px; background:color-mix(in srgb, #eab308 20%, transparent); color:#a16207; }
   .catrow { display:grid; grid-template-columns:38px 1fr auto; gap:12px; align-items:center; margin:14px 0; }
   .catrow .bar { margin-top:6px; }
@@ -153,13 +154,14 @@
     <button data-tab="tx"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M7 4v16M7 20l-3-3M7 20l3-3M17 20V4M17 4l-3 3M17 4l3 3"/></svg>Buchungen</button>
     <button data-tab="stats"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/></svg>Statistik</button>
     <button data-tab="goals"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>Sparziele</button>
+    <button data-tab="debts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="5" width="20" height="14" rx="2.5"/><path d="M8 12h8"/></svg>Schulden</button>
   </nav>
 </aside>
 
 <main>
   <section id="overview" class="active">
     <h1 class="title">Übersicht</h1>
-    <div class="card hero"><div class="label">Gesamtvermögen</div><div class="big" id="sumTotal"></div><div class="label" id="sumFree" style="margin-top:4px"></div><div class="chips" id="accChips"></div></div>
+    <div class="card hero"><div class="label">Gesamtvermögen</div><div class="big" id="sumTotal"></div><div class="label" id="sumFree" style="margin-top:4px"></div><div class="label" id="sumDebt"></div><div class="chips" id="accChips"></div></div>
     <div class="card" id="sepCard" hidden>
       <div class="row" style="margin-top:0"><h2>Separat geführt</h2><b class="big" id="sepTotal" style="margin:0"></b></div>
       <p class="label" style="margin-top:0">Liegt auf deinen Konten, zählt aber nicht zum Gesamtvermögen und nicht zu Einnahmen/Ausgaben.</p>
@@ -289,6 +291,20 @@
     <div class="card"><h2>Wo das meiste Geld hingeht</h2><div id="stPayees"></div></div>
   </section>
 
+  <section id="debts">
+    <h1 class="title">Schulden</h1>
+    <div class="card">
+      <h2>Schulden eintragen</h2>
+      <form id="debtForm">
+        <label>Bei wem / wofür<input name="name" required placeholder="z. B. Autokredit, Papa"></label>
+        <label>Betrag (€)<input name="amount" required inputmode="decimal"></label>
+        <label>Rate pro Monat (optional)<input name="rate" inputmode="decimal"></label>
+        <button class="primary">Eintragen</button>
+      </form>
+    </div>
+    <div class="accs" id="debtList"></div>
+  </section>
+
   <section id="goals">
     <h1 class="title">Sparziele</h1>
     <div class="card">
@@ -355,7 +371,7 @@ const CATS = {
   'Lebensmittel': ['🛒', '#16a34a'], 'Restaurant & Lieferdienst': ['🍔', '#f97316'], 'Wohnen': ['🏠', '#0ea5e9'],
   'Mobilität': ['🚗', '#6366f1'], 'Abos & Verträge': ['📺', '#a855f7'], 'Versicherungen': ['🛡️', '#64748b'],
   'Shopping': ['🛍️', '#ec4899'], 'Drogerie': ['🧴', '#06b6d4'], 'Gesundheit': ['💊', '#ef4444'], 'Freizeit': ['🎉', '#eab308'],
-  'Bargeld': ['💶', '#14b8a6'], 'Sonstiges': ['📦', '#94a3b8'], 'Gehalt': ['💼', '#059669'], 'Einnahmen': ['💰', '#10b981'], 'Umbuchung': ['🔁', '#64748b'], 'Zinsen': ['📈', '#22c55e'],
+  'Bargeld': ['💶', '#14b8a6'], 'Sonstiges': ['📦', '#94a3b8'], 'Gehalt': ['💼', '#059669'], 'Einnahmen': ['💰', '#10b981'], 'Umbuchung': ['🔁', '#64748b'], 'Zinsen': ['📈', '#22c55e'], 'Schuldentilgung': ['💳', '#dc2626'],
   'Mitgliedsbeiträge': ['🏛️', '#0d9488'], 'Getränke': ['🥤', '#f59e0b'], 'Veranstaltungen': ['🎪', '#d946ef'], 'Material': ['🧰', '#78716c'],
 };
 // shortcut: feste Stichwortliste – bei Bedarf hier Händler ergänzen; Korrekturen lernt die App über db.rules.
@@ -405,6 +421,9 @@ function toCents(str) {
 
 // Für Sparziele zurückgelegtes Geld je Konto (Reservierung, keine Bankbewegung)
 const reservedOn = id => db.goals.reduce((s, g) => s + ((g.parts || {})[id] || 0), 0);
+const freeOf = id => { const a = db.accounts.find(x => x.id === id); if (!a) return 0;
+  return balance(a) - db.accounts.filter(h => h.separate && h.heldIn === id).reduce((s, h) => s + balance(h), 0) - reservedOn(id); };
+const debtRest = d => d.amount - (d.payments || []).reduce((s, p) => s + p.amount, 0);
 const signed = t => t.kind === 'in' ? t.amount : -t.amount;
 // Vereinskasse (separates Konto): eigene Buchungen + auf anderen Konten als „Verein“ markierte Buchungen (t.club)
 const balance = acc => acc.start + db.tx.filter(t => t.account === acc.id || t.club === acc.id).reduce((s, t) => s + signed(t), 0);
@@ -450,6 +469,8 @@ function render() {
   const held = id => holds(id).reduce((s, h) => s + balance(h), 0);
   const val = a => sep(a) ? balance(a) : balance(a) - held(a.id);
   const groupBal = a => val(a) + kids(a.id).filter(k => sep(k) === sep(a)).reduce((s, k) => s + val(k), 0);
+  const free = a => sep(a) ? balance(a) : val(a) - reservedOn(a.id);
+  const groupFree = a => free(a) + kids(a.id).filter(k => sep(k) === sep(a)).reduce((s, k) => s + free(k), 0);
   const ordered = db.accounts.filter(top).flatMap(a => [a, ...kids(a.id)]);
   const real = ordered.filter(a => !a.group); // Ordner haben kein eigenes Geld und keine Buchungen
   const sepIds = new Set(db.accounts.filter(sep).map(a => a.id));
@@ -462,8 +483,13 @@ function render() {
   const cur = monthFlow(own, curKey);
   $('#sumTotal').textContent = eur(total);
   const resTotal = db.accounts.filter(a => !sep(a)).reduce((s, a) => s + reservedOn(a.id), 0);
+  const debtLeft = (db.debts || []).reduce((s, d) => s + debtRest(d), 0);
+  $('#sumDebt').textContent = debtLeft ? `Schulden: ${eur(debtLeft)} · Nettovermögen: ${eur(total - debtLeft)}` : '';
   $('#sumFree').textContent = resTotal ? `davon für Sparziele zurückgelegt: ${eur(resTotal)} · frei verfügbar: ${eur(total - resTotal)}` : '';
-  $('#accChips').innerHTML = db.accounts.filter(a => top(a) && !sep(a)).map(a => `<span class="chip">${esc(a.name)} · ${eur(groupBal(a))}</span>`).join('');
+  $('#accChips').innerHTML = db.accounts.filter(a => top(a) && !sep(a)).map(a => {
+    const hd = [a, ...kids(a.id)].flatMap(k => holds(k.id));
+    return `<span class="chip">${esc(a.name)} · ${eur(groupFree(a))}${hd.map(h => `<br><small>🏛 ${esc(h.name)} ${eur(balance(h))} · separat</small>`).join('')}</span>`;
+  }).join('');
   const sepAccs = real.filter(sep);
   $('#sepCard').hidden = !sepAccs.length;
   $('#sepTotal').textContent = eur(sepAccs.reduce((s, a) => s + balance(a), 0));
@@ -487,7 +513,7 @@ function render() {
   // Konten: Karten für Hauptkonten/Ordner mit Unterkonten. Umhängen per Drag & Drop oder Auswahl "Unterkonto von …".
   const tops = db.accounts.filter(top);
   const heldNote = a => (held(a.id) ? `<div class="label" style="font-size:12px">Bank: ${eur(balance(a))} · davon nicht deins: ${holds(a.id).map(h => `${esc(h.name)} ${eur(balance(h))}`).join(', ')}</div>` : '')
-    + (reservedOn(a.id) ? `<div class="label" style="font-size:12px">🎯 für Sparziele zurückgelegt: ${eur(reservedOn(a.id))} · frei: ${eur(val(a) - reservedOn(a.id))}</div>` : '');
+    + (reservedOn(a.id) ? `<div class="label" style="font-size:12px">🎯 für Sparziele zurückgelegt (nicht verfügbar): ${eur(reservedOn(a.id))} · auf dem Konto gesamt: ${eur(val(a))}</div>` : '');
   const ctl = a => `<div class="acc-ctl">
       <select data-acc-parent="${a.id}" aria-label="Oberkonto" ${kids(a.id).length ? 'disabled title="Hat selbst Unterkonten"' : ''}>
         <option value="">Eigenständig</option>${tops.filter(p => p.id !== a.id).map(p => `<option value="${p.id}" ${a.parent === p.id ? 'selected' : ''}>in ${esc(p.name)}</option>`).join('')}</select>
@@ -500,17 +526,17 @@ function render() {
     const mine = [a, ...ks].filter(k => !k.group && sep(k) === sep(a));
     const bank = mine.reduce((s, k) => s + balance(k), 0), hd = mine.flatMap(k => holds(k.id)), res = mine.reduce((s, k) => s + reservedOn(k.id), 0);
     return (hd.length ? `<div class="label" style="font-size:12px">Bank gesamt: ${eur(bank)} · davon nicht deins: ${hd.map(h => `${esc(h.name)} ${eur(balance(h))}`).join(', ')}</div>` : '')
-      + (res ? `<div class="label" style="font-size:12px">🎯 für Sparziele zurückgelegt: ${eur(res)} · frei: ${eur(groupBal(a) - res)}</div>` : '');
+      + (res ? `<div class="label" style="font-size:12px">🎯 für Sparziele zurückgelegt (nicht verfügbar): ${eur(res)} · gesamt: ${eur(groupBal(a))}</div>` : '');
   };
   $('#accList').innerHTML = (tops.length ? `<div class="dropzone" data-drop="">Hierher ziehen = eigenständiges Konto</div>` : '') + (tops.length ? tops.map(a => {
-    const ks = kids(a.id), n = db.tx.filter(t => t.account === a.id).length, bal = groupBal(a);
+    const ks = kids(a.id), n = db.tx.filter(t => t.account === a.id).length, bal = groupFree(a);
     return `<div class="card" data-drop="${a.id}" ${drag(a)}><div class="who"><div class="avatar" style="background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent)">${a.group ? '📁' : '🏦'}</div>
         <b>${esc(a.name)}</b>${sep(a) ? '<span class="tag">separat</span>' : ''}</div>
       <div class="big ${bal < 0 ? 'neg' : ''}" style="margin-top:14px">${eur(bal)}</div>
       <div class="label">${ks.length ? `Summe aus ${a.group ? '' : 'Hauptkonto und '}${ks.length} ${ks.length > 1 ? 'Unterkonten' : 'Unterkonto'}` : a.group ? 'Leerer Ordner – Konten hierher ziehen' : `${n} Buchungen`}</div>
       ${ks.length ? groupNote(a, ks) : ''}
-      ${ks.length ? `<div class="subs">${a.group ? '' : `<div class="row"><span>Hauptkonto</span><b>${eur(val(a))}</b></div>`}` + ks.map(k => `
-        <div class="sub" ${drag(k)}><div class="row"><span>↳ ${esc(k.name)}${sep(k) && !sep(a) ? ' <span class="tag">separat</span>' : ''}</span><b>${eur(val(k))}</b></div>${heldNote(k)}${ctl(k)}</div>`).join('') + '</div>' : heldNote(a)}
+      ${ks.length ? `<div class="subs">${a.group ? '' : `<div class="row"><span>Hauptkonto</span><b>${eur(free(a))}</b></div>`}` + ks.map(k => `
+        <div class="sub" ${drag(k)}><div class="row"><span>↳ ${esc(k.name)}${sep(k) && !sep(a) ? ' <span class="tag">separat</span>' : ''}</span><b>${eur(free(k))}</b></div>${heldNote(k)}${ctl(k)}</div>`).join('') + '</div>' : heldNote(a)}
       ${ctl(a)}</div>`;
   }).join('') : '<div class="card empty">Noch keine Konten – leg oben dein erstes Konto an.</div>');
   const pv = $('#accParent').value;
@@ -582,6 +608,26 @@ function render() {
     <tr><td><div class="who">${avatar(x.cat)}<div><b>${esc(x.name)}</b><small>${x.n}× · ${esc(x.cat)}</small></div></div></td>
     <td class="num neg">${eur(-x.sum)}</td></tr>`).join('') + '</tbody></table>' : '<p class="empty">Keine Daten im gewählten Zeitraum.</p>';
 
+  // Schulden
+  const accOptsFree = real.filter(a => !sep(a)).map(a => `<option value="${a.id}">${esc(label(a))} (frei ${eur(free(a))})</option>`).join('');
+  $('#debtList').innerHTML = (db.debts || []).length ? db.debts.map(d => {
+    const rest = debtRest(d), paid = d.amount - rest, pct = Math.min(100, paid / d.amount * 100);
+    const months = d.rate && rest > 0 ? Math.ceil(rest / d.rate) : 0;
+    return `<div class="card">
+      <div class="row" style="margin:0"><div class="who"><div class="avatar" style="background:color-mix(in srgb,var(--neg) 14%,transparent)">💳</div><b>${esc(d.name)}</b></div>
+        <button class="link del" data-del-debt="${d.id}" aria-label="Schulden löschen">✕</button></div>
+      <div class="big ${rest > 0 ? 'neg' : 'pos'}" style="margin-top:14px">${rest > 0 ? eur(rest) : '✓ abbezahlt'} <span class="label">von ${eur(d.amount)}</span></div>
+      <div class="bar" style="margin:10px 0 6px"><div style="width:${pct}%;background:var(--pos)"></div></div>
+      <div class="label">${pct.toFixed(0)} % abbezahlt${months ? ` · noch ca. ${months} Monat${months > 1 ? 'e' : ''} bei ${eur(d.rate)}/Monat` : ''}</div>
+      ${(d.payments || []).length ? `<div class="subs">${d.payments.slice().reverse().map(p => `<div class="row"><span class="label">${deDate(p.date)} · ${esc(accName[p.account] || 'ohne Konto')}</span><span><b>${eur(p.amount)}</b> <button class="link del" data-del-pay="${d.id}|${p.id}" aria-label="Zahlung löschen">✕</button></span></div>`).join('')}</div>` : ''}
+      ${rest > 0 ? `<form data-debt="${d.id}" style="margin-top:14px">
+        <label style="flex:1">Betrag (€)<input name="amount" required inputmode="decimal" value="${d.rate ? (Math.min(d.rate, rest) / 100).toFixed(2).replace('.', ',') : ''}"></label>
+        <label style="flex:1">Von Konto<select name="acc"><option value="">– ohne Konto –</option>${accOptsFree}</select></label>
+        <label class="chk" title="Legt auf dem Konto eine Ausgabe an. Abwählen, wenn die Zahlung schon per Kontoauszug importiert wird."><input type="checkbox" name="book" checked>als Buchung eintragen</label>
+        <button class="primary">Abbezahlen</button></form>` : ''}
+    </div>`;
+  }).join('') : '<div class="card empty">Keine Schulden eingetragen. 🎉</div>';
+
   // Sparziele
   $('#goalList').innerHTML = db.goals.length ? db.goals.map(g => {
     const pct = Math.min(100, g.saved / g.target * 100);
@@ -599,7 +645,7 @@ function render() {
       <div class="label">${pct.toFixed(0)} %${hint ? ' · ' + hint : ''}</div>
       ${Object.keys(g.parts || {}).length ? `<div class="label" style="font-size:12px;margin-top:4px">liegt auf: ${Object.entries(g.parts).map(([k, v]) => `${esc(accName[k] || 'gelöschtes Konto')} ${eur(v)}`).join(', ')}</div>` : ''}
       <form data-goal="${g.id}" style="margin-top:14px"><label style="flex:1">Betrag (€)<input name="amount" required inputmode="decimal"></label>
-        <label style="flex:1">Konto<select name="acc"><option value="">– ohne Konto –</option>${real.filter(a => !sep(a)).map(a => `<option value="${a.id}">${esc(label(a))} (frei ${eur(val(a) - reservedOn(a.id))})</option>`).join('')}</select></label>
+        <label style="flex:1">Konto<select name="acc">${g.saved > Object.values(g.parts || {}).reduce((s, v) => s + v, 0) ? '<option value="">– Geld ohne Konto –</option>' : ''}${real.filter(a => !sep(a)).map(a => `<option value="${a.id}">${esc(label(a))} (frei ${eur(free(a))}${(g.parts || {})[a.id] ? ` · im Ziel ${eur(g.parts[a.id])}` : ''})</option>`).join('')}</select></label>
         <button class="primary" name="dir" value="1">Einzahlen</button><button class="link" name="dir" value="-1">Entnehmen</button></form>
     </div>`;
   }).join('') : '<div class="card empty">Noch keine Sparziele.</div>';
@@ -666,22 +712,18 @@ document.addEventListener('submit', e => {
   e.preventDefault(); const amount = readAmount(e.target, 'amount'); if (amount === null) return;
   const g = db.goals.find(x => x.id === gid), acc = e.target.acc.value, amt = Math.abs(amount), dir = Number(e.submitter.value);
   g.parts ||= {};
+  const unassigned = Math.max(0, g.saved - Object.values(g.parts).reduce((s, v) => s + v, 0));
+  const accName = db.accounts.find(x => x.id === acc)?.name;
   if (dir > 0) {
-    if (acc) {
-      const a = db.accounts.find(x => x.id === acc), free = balance(a) - reservedOn(acc);
-      if (amt > free && !confirm(`Auf „${a.name}“ sind nur ${eur(free)} frei. Trotzdem ${eur(amt)} zurücklegen?`)) return;
-      g.parts[acc] = (g.parts[acc] || 0) + amt;
-    }
-    g.saved += amt;
+    if (!acc) return alert('Bitte ein Konto wählen, von dem das Geld zurückgelegt wird.');
+    const f = freeOf(acc);
+    if (amt > f) return alert(`Auf „${accName}“ sind nur ${eur(Math.max(0, f))} frei verfügbar.`);
+    g.parts[acc] = (g.parts[acc] || 0) + amt; g.saved += amt;
   } else {
-    let take = Math.min(amt, g.saved);
-    if (acc) { take = Math.min(take, g.parts[acc] || 0); g.parts[acc] = (g.parts[acc] || 0) - take; }
-    else { // zuerst nicht zugeordnetes Geld, dann der Reihe nach von den Konten
-      let rest = take - Math.max(0, g.saved - Object.values(g.parts).reduce((s, v) => s + v, 0));
-      for (const k in g.parts) { const d = Math.min(rest, g.parts[k]); g.parts[k] -= d; rest -= d; }
-    }
-    g.saved -= take;
-    if (take < amt) alert(`Es wurden nur ${eur(take)} entnommen – mehr liegt dort nicht.`);
+    const have = acc ? (g.parts[acc] || 0) : unassigned;
+    if (amt > have) return alert(acc ? `Auf „${accName}“ liegen für dieses Ziel nur ${eur(have)}.` : `Ohne Konto liegen nur ${eur(have)} im Ziel.`);
+    if (acc) g.parts[acc] -= amt;
+    g.saved -= amt;
   }
   for (const k in g.parts) if (g.parts[k] <= 0) delete g.parts[k];
   save();
@@ -765,6 +807,39 @@ function toggleClub(t) {
   }
   save();
 }
+// ---- Schulden ----
+$('#debtForm').onsubmit = e => {
+  e.preventDefault(); const f = e.target; const amount = readAmount(f, 'amount'); if (amount === null) return;
+  if (amount <= 0) return alert('Betrag muss größer als 0 sein.');
+  const rate = f.rate.value.trim() ? readAmount(f, 'rate') : 0; if (rate === null) return;
+  (db.debts ||= []).push({ id: id(), name: f.name.value.trim(), amount, rate: Math.abs(rate), payments: [] }); f.reset(); save();
+};
+document.addEventListener('submit', e => {
+  const did = e.target.dataset.debt; if (!did) return;
+  e.preventDefault(); const f = e.target, d = db.debts.find(x => x.id === did);
+  const amount = readAmount(f, 'amount'); if (amount === null) return;
+  const amt = Math.abs(amount), acc = f.acc.value, rest = debtRest(d);
+  if (!amt) return;
+  if (amt > rest) return alert(`Es sind nur noch ${eur(rest)} offen.`);
+  if (acc && f.book.checked && amt > freeOf(acc) && !confirm(`Auf dem Konto sind nur ${eur(freeOf(acc))} frei. Trotzdem abbuchen?`)) return;
+  const p = { id: id(), date: today(), amount: amt, account: acc || null };
+  if (acc && f.book.checked) {
+    const t = { id: id(), date: p.date, kind: 'out', amount: amt, account: acc, cat: 'Schuldentilgung', note: `Tilgung · ${d.name}` };
+    db.tx.push(t); p.tx = t.id;
+  }
+  (d.payments ||= []).push(p); save();
+});
+document.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.delDebt && confirm('Diesen Schuldeneintrag löschen? (Bereits angelegte Buchungen bleiben erhalten.)')) {
+    db.debts = db.debts.filter(d => d.id !== b.dataset.delDebt); save();
+  }
+  if (b.dataset.delPay) {
+    const [did, pid] = b.dataset.delPay.split('|'), d = db.debts.find(x => x.id === did), p = d?.payments.find(x => x.id === pid);
+    if (!p || !confirm(`Zahlung über ${eur(p.amount)} löschen?` + (p.tx ? ' Die dazugehörige Buchung wird ebenfalls gelöscht.' : ''))) return;
+    d.payments = d.payments.filter(x => x !== p); if (p.tx) db.tx = db.tx.filter(t => t.id !== p.tx); save();
+  }
+});
 $('#recat').onclick = () => { const n = recategorize(); save(); alert(n ? `${n} Buchungen neu eingeordnet.` : 'Alles ist bereits richtig eingeordnet.'); };
 // Löscht alle angezeigten Buchungen – also gefiltert nach Konto und/oder Monat, wenn oben gewählt
 $('#delAllTx').onclick = () => {
@@ -1292,7 +1367,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Neue App-Version: sw.js nie aus dem Cache laden; übernimmt ein neuer Service Worker, solange gesperrt, einmal neu laden
-const APP_VERSION = '2026-11-30 · 15';
+const APP_VERSION = '2026-11-30 · 16';
 $('#appVersion').textContent = $('#lockVersion').textContent = 'App-Version ' + APP_VERSION;
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update());
