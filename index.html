@@ -120,11 +120,13 @@
     <div class="brand" style="padding:0 0 16px"><div class="logo">€</div>Finanzen</div>
     <form id="lockForm">
       <p class="label" id="lockText" style="margin:0"></p>
+      <label id="userWrap">Benutzername<input name="user" autocomplete="username" autocapitalize="off" spellcheck="false"></label>
       <label>Passwort<input type="password" name="pw" autocomplete="current-password" required></label>
       <label id="pw2Wrap">Passwort wiederholen<input type="password" name="pw2" autocomplete="new-password"></label>
       <p class="err" id="lockErr"></p>
       <button class="primary" id="lockBtn">Entsperren</button>
-      <button type="button" class="link del" id="resetAll" style="text-align:center">Passwort vergessen? Alle Daten löschen</button>
+      <button type="button" class="link" id="modeToggle" style="text-align:center"></button>
+      <button type="button" class="link del" id="resetAll" style="text-align:center">Passwort vergessen? Daten auf diesem Gerät löschen</button>
     </form>
   </div>
 </div>
@@ -155,7 +157,13 @@
     <div class="card"><h2>Ausgaben nach Kategorie – dieser Monat</h2><div id="cats"></div></div>
     <div class="card">
       <h2>Daten &amp; Sicherheit</h2>
-      <p class="label" style="margin-top:0">Deine Daten liegen nur auf diesem Gerät, verschlüsselt mit deinem Passwort. Backups sind ebenfalls verschlüsselt.</p>
+      <p class="label" style="margin-top:0" id="secText"></p>
+      <p class="label" id="syncStatus"></p>
+      <form id="syncSetup" hidden style="margin-bottom:14px">
+        <label>Benutzername<input name="user" autocomplete="username" autocapitalize="off" spellcheck="false" required></label>
+        <label>Aktuelles Passwort<input type="password" name="pw" autocomplete="current-password" required></label>
+        <button class="primary">Geräte-Sync einrichten</button>
+      </form>
       <form onsubmit="return false">
         <button class="primary" id="lockNow">🔒 Sperren</button>
         <button class="link" id="export">⤓ Backup exportieren</button>
@@ -271,23 +279,31 @@ async function deriveKey(pw, saltBytes) {
   const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
   return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: saltBytes, iterations: 600000, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 }
+// gzip vor dem Verschlüsseln: hält den Tresor klein (Firestore erlaubt max. 1 MiB pro Dokument)
+const canZip = typeof CompressionStream === 'function';
+const gzip = (u8, pack) => new Response(new Blob([u8]).stream().pipeThrough(pack ? new CompressionStream('gzip') : new DecompressionStream('gzip')))
+  .arrayBuffer().then(b => new Uint8Array(b));
 async function encrypt(obj) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, cryptoKey, new TextEncoder().encode(JSON.stringify(obj)));
-  return { v: 1, salt: b64(salt), iv: b64(iv), data: b64(new Uint8Array(data)) };
+  let pt = new TextEncoder().encode(JSON.stringify(obj));
+  if (canZip) pt = await gzip(pt, true);
+  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, cryptoKey, pt);
+  return { v: 2, z: canZip ? 1 : 0, salt: b64(salt), iv: b64(iv), data: b64(new Uint8Array(data)) };
 }
 async function decrypt(box, key) {
-  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(box.iv) }, key, unb64(box.data));
+  let pt = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(box.iv) }, key, unb64(box.data)));
+  if (box.z) pt = await gzip(pt, false);
   return JSON.parse(new TextDecoder().decode(pt));
 }
-// Speichern wird verkettet, damit ein älterer Stand nie einen neueren überschreibt.
-const save = () => {
-  render();
+// Lokal speichern; verkettet, damit ein älterer Stand nie einen neueren überschreibt.
+const persist = () => {
   const snap = structuredClone(db);
   saving = saving.then(() => encrypt(snap)).then(box => localStorage.setItem(EKEY, JSON.stringify(box)))
     .catch(err => alert('Speichern fehlgeschlagen: ' + err.message));
   return saving;
 };
+// Jede Änderung durch den Nutzer: Zeitstempel setzen, lokal speichern, Abgleich anstoßen
+const save = () => { db._savedAt = Date.now(); render(); const p = persist(); Sync.changed(); return p; };
 const id = () => crypto.randomUUID();
 const $ = s => document.querySelector(s);
 const eur = c => (c / 100).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' });
@@ -792,37 +808,185 @@ console.assert(JSON.stringify(['45,90 S', '2.500,00H', '-12,50', '€12.50', '12
 console.assert(parseDateTokens(['28.11.'], 2026).iso === '2026-11-28' && parseDateTokens(['5.', 'Nov.', '2026'], 2025).iso === '2026-11-05'
   && parseDateTokens(['05', 'Nov'], 2026).iso === '2026-11-05' && parseDateTokens(['REWE'], 2026) === null, 'parseDateTokens');
 
+// ---- Geräte-Sync über Firebase (Ende-zu-Ende verschlüsselt) ----
+// Firebase sieht nur den verschlüsselten Tresor. Das Passwort verlässt das Gerät nie:
+// für die Anmeldung wird daraus ein eigener Schlüssel abgeleitet (anderes Salz als für die Verschlüsselung).
+// Die Konfiguration ist öffentlich; geschützt wird über die Firestore-Regeln (vaults/{uid} nur für den Besitzer).
+const FIREBASE = { apiKey: 'AIzaSyDPTP9sIPOSf1QAlbdK9XKECESjkR8mpkA', projectId: 'finanzen-privat-38bd0' };
+const SKEY = 'finanzen-sync'; // { user, uid, refreshToken, rev, dirty }
+const Sync = (() => {
+  let meta = JSON.parse(localStorage.getItem(SKEY) || 'null'), idToken = null, exp = 0, timer = null, running = false, again = false;
+  const store = () => localStorage.setItem(SKEY, JSON.stringify(meta));
+  const AUTH = 'https://identitytoolkit.googleapis.com/v1/accounts';
+  const docUrl = () => `https://firestore.googleapis.com/v1/projects/${FIREBASE.projectId}/databases/(default)/documents/vaults/${meta.uid}`;
+  const status = t => { $('#syncStatus').textContent = t; };
+
+  async function call(url, { method = 'GET', body, form, token } = {}) {
+    let res;
+    try {
+      res = await fetch(url, { method, body: body ? JSON.stringify(body) : form, headers: {
+        ...(body ? { 'Content-Type': 'application/json' } : {}), ...(form ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
+        ...(token ? { Authorization: 'Bearer ' + token } : {}) } });
+    } catch { throw Object.assign(new Error('Keine Internetverbindung.'), { code: 'NETWORK' }); }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = (Array.isArray(data) ? data[0] : data)?.error;
+      throw Object.assign(new Error(err?.message || err?.status || 'HTTP ' + res.status), { code: err?.status || err?.message, status: res.status });
+    }
+    return data;
+  }
+  async function loginSecret(user, pw) {
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: new TextEncoder().encode('finanzen-login:' + user), iterations: 600000, hash: 'SHA-256' }, base, 256);
+    return b64(new Uint8Array(bits));
+  }
+  function session(d, user) {
+    meta = { ...(meta || {}), user, uid: d.localId || d.user_id, refreshToken: d.refreshToken || d.refresh_token };
+    idToken = d.idToken || d.id_token; exp = Date.now() + (Number(d.expiresIn || d.expires_in || 3600) - 60) * 1000; store();
+  }
+  // kind: 'signUp' (neues Konto) oder 'signInWithPassword'
+  async function auth(kind, user, pw) {
+    const d = await call(`${AUTH}:${kind}?key=${FIREBASE.apiKey}`, { method: 'POST',
+      body: { email: `${user}@finanzen.invalid`, password: await loginSecret(user, pw), returnSecureToken: true } });
+    meta = null; session(d, user);
+  }
+  async function token() {
+    if (idToken && Date.now() < exp) return idToken;
+    session(await call(`https://securetoken.googleapis.com/v1/token?key=${FIREBASE.apiKey}`,
+      { method: 'POST', form: 'grant_type=refresh_token&refresh_token=' + encodeURIComponent(meta.refreshToken) }), meta.user);
+    return idToken;
+  }
+  async function fetchRemote() {
+    try {
+      const d = await call(docUrl(), { token: await token() });
+      return { box: JSON.parse(d.fields.box.stringValue), rev: d.updateTime };
+    } catch (e) { if (e.status === 404) return null; throw e; }
+  }
+  async function push() {
+    const pre = meta.rev ? 'currentDocument.updateTime=' + encodeURIComponent(meta.rev) : 'currentDocument.exists=false';
+    const d = await call(`${docUrl()}?${pre}`, { method: 'PATCH', token: await token(),
+      body: { fields: { box: { stringValue: JSON.stringify(await encrypt(db)) } } } });
+    meta.rev = d.updateTime; meta.dirty = false; store();
+  }
+  // Abgleich: fremde Änderung holen; bei gleichzeitigen Änderungen gewinnt der neuere Stand (_savedAt)
+  async function run() {
+    if (!meta?.uid || !cryptoKey) return;
+    if (running) { again = true; return; }
+    running = true; status('⟳ Wird abgeglichen …');
+    try {
+      await saving;
+      const remote = await fetchRemote();
+      if (remote && remote.rev !== meta.rev) {
+        if (remote.box.salt !== b64(salt)) throw new Error('Der Tresor in der Cloud gehört zu einem anderen Passwort.');
+        const rdb = await decrypt(remote.box, cryptoKey);
+        meta.rev = remote.rev;
+        if (!meta.dirty || (rdb._savedAt || 0) > (db._savedAt || 0)) {
+          db = rdb; db.rules ||= {}; meta.dirty = false; store(); await persist(); render();
+        }
+      }
+      if (meta.dirty || !remote) await push();
+      status('✓ Abgeglichen um ' + new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) + ` · Konto „${meta.user}“`);
+    } catch (e) {
+      if (e.code === 'FAILED_PRECONDITION') again = true; // anderes Gerät hat gerade geschrieben -> gleich nochmal
+      else status(e.code === 'NETWORK' ? '○ Offline – Änderungen werden abgeglichen, sobald Internet da ist' : '⚠ Abgleich fehlgeschlagen: ' + e.message);
+    }
+    running = false;
+    if (again) { again = false; schedule(300); }
+  }
+  const schedule = (ms = 1500) => { clearTimeout(timer); timer = setTimeout(run, ms); };
+  return {
+    auth, fetchRemote, run,
+    get user() { return meta?.uid ? meta.user : null; },
+    setRev(rev) { meta.rev = rev; meta.dirty = false; store(); },
+    changed() { if (meta?.uid) { meta.dirty = true; store(); schedule(); } },
+    start() { if (!meta?.uid || this.started) return; this.started = true; run(); setInterval(run, 30000); addEventListener('online', run);
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) run(); }); },
+    forget() { localStorage.removeItem(SKEY); },
+  };
+})();
+
+const USER_RE = /^[a-z0-9._-]{3,30}$/;
+const authError = e => ({ EMAIL_EXISTS: 'Dieser Benutzername ist schon vergeben.', INVALID_LOGIN_CREDENTIALS: 'Benutzername oder Passwort falsch.',
+  INVALID_PASSWORD: 'Benutzername oder Passwort falsch.', EMAIL_NOT_FOUND: 'Benutzername oder Passwort falsch.',
+  TOO_MANY_ATTEMPTS_TRY_LATER: 'Zu viele Versuche – bitte später erneut probieren.' }[e.message] || e.message);
+
 // ---- Sperrbildschirm ----
+// Modi: unlock (Tresor auf dem Gerät), new (neues Konto), login (Konto von anderem Gerät)
 const box = JSON.parse(localStorage.getItem(EKEY) || 'null');
 const lf = $('#lockForm');
-$('#lockText').textContent = box ? 'Gib dein Passwort ein, um deine Finanzen zu entsperren.'
-  : 'Lege ein Passwort fest (mind. 8 Zeichen). Damit werden deine Daten auf diesem Gerät verschlüsselt. Ohne Passwort kommt niemand – auch du nicht – wieder an die Daten.';
-$('#pw2Wrap').hidden = !!box; $('#resetAll').hidden = !box;
-$('#lockBtn').textContent = box ? 'Entsperren' : 'Passwort festlegen';
+let mode = box ? 'unlock' : 'new';
+function showMode() {
+  $('#lockText').textContent = {
+    unlock: Sync.user ? `Konto „${Sync.user}“ – gib dein Passwort ein.` : 'Gib dein Passwort ein, um deine Finanzen zu entsperren.',
+    new: 'Neues Konto anlegen. Mit Benutzername und Passwort meldest du dich auf allen Geräten an. Das Passwort verschlüsselt deine Daten – ohne es kommt niemand (auch du nicht) an sie heran.',
+    login: 'Melde dich mit dem Konto an, das du auf einem anderen Gerät angelegt hast.',
+  }[mode];
+  $('#userWrap').hidden = mode === 'unlock';
+  $('#pw2Wrap').hidden = mode !== 'new';
+  $('#resetAll').hidden = mode !== 'unlock';
+  $('#modeToggle').hidden = mode === 'unlock';
+  $('#modeToggle').textContent = mode === 'new' ? 'Schon ein Konto? Anmelden' : 'Noch kein Konto? Neu anlegen';
+  $('#lockBtn').textContent = { unlock: 'Entsperren', new: 'Konto erstellen', login: 'Anmelden' }[mode];
+  $('#lockErr').textContent = '';
+}
+$('#modeToggle').onclick = () => { mode = mode === 'new' ? 'login' : 'new'; showMode(); };
+showMode();
+
+function openApp() {
+  lf.reset(); $('#lock').hidden = true; document.body.classList.remove('locked');
+  $('#secText').textContent = Sync.user
+    ? 'Deine Daten werden auf dem Gerät verschlüsselt und so mit deinen anderen Geräten abgeglichen. In der Cloud liegt nur der verschlüsselte Tresor.'
+    : 'Deine Daten liegen nur auf diesem Gerät, verschlüsselt mit deinem Passwort. Richte den Sync ein, um sie auch auf anderen Geräten zu nutzen.';
+  $('#syncSetup').hidden = !!Sync.user;
+  render(); Sync.start();
+}
+
 lf.onsubmit = async e => {
-  e.preventDefault(); const pw = lf.pw.value; $('#lockErr').textContent = '';
-  if (!box && pw.length < 8) return $('#lockErr').textContent = 'Mindestens 8 Zeichen.';
-  if (!box && pw !== lf.pw2.value) return $('#lockErr').textContent = 'Passwörter stimmen nicht überein.';
+  e.preventDefault(); const pw = lf.pw.value, user = lf.user.value.trim().toLowerCase(); $('#lockErr').textContent = '';
+  if (mode !== 'unlock' && !USER_RE.test(user)) return $('#lockErr').textContent = 'Benutzername: 3–30 Zeichen, nur a–z, 0–9, Punkt, Strich.';
+  if (mode === 'new' && pw.length < 8) return $('#lockErr').textContent = 'Passwort: mindestens 8 Zeichen.';
+  if (mode === 'new' && pw !== lf.pw2.value) return $('#lockErr').textContent = 'Passwörter stimmen nicht überein.';
   $('#lockBtn').disabled = true; $('#lockBtn').textContent = 'Einen Moment …';
   try {
-    if (box) {
+    if (mode === 'unlock') {
       salt = unb64(box.salt); cryptoKey = await deriveKey(pw, salt);
       db = await decrypt(box, cryptoKey).catch(() => { throw new Error('Falsches Passwort.'); });
-    } else {
+    } else if (mode === 'new') {
+      await Sync.auth('signUp', user, pw).catch(err => { throw new Error(authError(err)); });
       salt = crypto.getRandomValues(new Uint8Array(16)); cryptoKey = await deriveKey(pw, salt);
       db = JSON.parse(localStorage.getItem(KEY) || 'null') || { accounts: [], tx: [], goals: [] };
+    } else {
+      await Sync.auth('signInWithPassword', user, pw).catch(err => { throw new Error(authError(err)); });
+      const remote = await Sync.fetchRemote();
+      if (remote) {
+        salt = unb64(remote.box.salt); cryptoKey = await deriveKey(pw, salt);
+        db = await decrypt(remote.box, cryptoKey); Sync.setRev(remote.rev);
+      } else { salt = crypto.getRandomValues(new Uint8Array(16)); cryptoKey = await deriveKey(pw, salt); db = { accounts: [], tx: [], goals: [] }; }
     }
     db.rules ||= {};
-    lf.reset(); $('#lock').hidden = true; document.body.classList.remove('locked');
-    if (!box) { await save(); localStorage.removeItem(KEY); } else render();
+    if (mode === 'new') { await save(); localStorage.removeItem(KEY); } else if (mode === 'login') await persist();
+    openApp();
   } catch (err) {
     cryptoKey = null; $('#lockErr').textContent = err.message;
-    $('#lockBtn').disabled = false; $('#lockBtn').textContent = box ? 'Entsperren' : 'Passwort festlegen';
+    $('#lockBtn').disabled = false; showMode(); $('#lockErr').textContent = err.message;
   }
 };
+// Bestehenden Tresor (nur auf diesem Gerät) mit einem neuen Konto verbinden
+$('#syncSetup').onsubmit = async e => {
+  e.preventDefault(); const f = e.target, user = f.user.value.trim().toLowerCase();
+  if (!USER_RE.test(user)) return alert('Benutzername: 3–30 Zeichen, nur a–z, 0–9, Punkt, Strich.');
+  const btn = f.querySelector('button'); btn.disabled = true;
+  try {
+    // Passwort prüfen: muss den vorhandenen Tresor öffnen, sonst passt die Verschlüsselung nicht zum Login
+    await decrypt(JSON.parse(localStorage.getItem(EKEY)), await deriveKey(f.pw.value, salt)).catch(() => { throw new Error('Falsches Passwort.'); });
+    await Sync.auth('signUp', user, f.pw.value).catch(err => { throw new Error(authError(err)); });
+    f.reset(); openApp(); Sync.changed();
+  } catch (err) { alert(err.message); }
+  btn.disabled = false;
+};
 $('#resetAll').onclick = () => {
-  if (confirm('Wirklich ALLE Daten auf diesem Gerät endgültig löschen? Das kann nicht rückgängig gemacht werden.')) {
-    localStorage.removeItem(EKEY); localStorage.removeItem(KEY); location.reload();
+  if (confirm('Wirklich alle Daten auf DIESEM Gerät löschen?' + (Sync.user ? ' (Der verschlüsselte Stand in der Cloud bleibt erhalten – du kannst dich danach wieder anmelden.)' : ' Das kann nicht rückgängig gemacht werden.'))) {
+    localStorage.removeItem(EKEY); localStorage.removeItem(KEY); Sync.forget(); location.reload();
   }
 };
 const lock = () => saving.then(() => location.reload());
