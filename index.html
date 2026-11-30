@@ -96,6 +96,8 @@
   .subs { margin-top:12px; border-top:1px solid var(--line); padding-top:4px; font-size:14px; }
   .sub { border-bottom:1px dashed var(--line); padding-bottom:8px; }
   .sub .acc-ctl { margin-top:4px; }
+  .tag.club { background:color-mix(in srgb, #0d9488 18%, transparent); color:#0f766e; }
+  .clubbtn { opacity:.35; filter:grayscale(1); } .clubbtn.on { opacity:1; filter:none; }
   .tag { display:inline-block; font-size:11px; font-weight:600; padding:2px 8px; border-radius:99px; margin-left:6px; background:color-mix(in srgb, #eab308 20%, transparent); color:#a16207; }
   .catrow { display:grid; grid-template-columns:38px 1fr auto; gap:12px; align-items:center; margin:14px 0; }
   .catrow .bar { margin-top:6px; }
@@ -354,6 +356,7 @@ const CATS = {
   'Mobilität': ['🚗', '#6366f1'], 'Abos & Verträge': ['📺', '#a855f7'], 'Versicherungen': ['🛡️', '#64748b'],
   'Shopping': ['🛍️', '#ec4899'], 'Drogerie': ['🧴', '#06b6d4'], 'Gesundheit': ['💊', '#ef4444'], 'Freizeit': ['🎉', '#eab308'],
   'Bargeld': ['💶', '#14b8a6'], 'Sonstiges': ['📦', '#94a3b8'], 'Gehalt': ['💼', '#059669'], 'Einnahmen': ['💰', '#10b981'], 'Umbuchung': ['🔁', '#64748b'], 'Zinsen': ['📈', '#22c55e'],
+  'Mitgliedsbeiträge': ['🏛️', '#0d9488'], 'Getränke': ['🥤', '#f59e0b'], 'Veranstaltungen': ['🎪', '#d946ef'], 'Material': ['🧰', '#78716c'],
 };
 // shortcut: feste Stichwortliste – bei Bedarf hier Händler ergänzen; Korrekturen lernt die App über db.rules.
 const RULES = [
@@ -403,7 +406,8 @@ function toCents(str) {
 // Für Sparziele zurückgelegtes Geld je Konto (Reservierung, keine Bankbewegung)
 const reservedOn = id => db.goals.reduce((s, g) => s + ((g.parts || {})[id] || 0), 0);
 const signed = t => t.kind === 'in' ? t.amount : -t.amount;
-const balance = acc => acc.start + db.tx.filter(t => t.account === acc.id).reduce((s, t) => s + signed(t), 0);
+// Vereinskasse (separates Konto): eigene Buchungen + auf anderen Konten als „Verein“ markierte Buchungen (t.club)
+const balance = acc => acc.start + db.tx.filter(t => t.account === acc.id || t.club === acc.id).reduce((s, t) => s + signed(t), 0);
 
 function monthFlow(tx, key) {
   let inc = 0, out = 0;
@@ -450,7 +454,7 @@ function render() {
   const real = ordered.filter(a => !a.group); // Ordner haben kein eigenes Geld und keine Buchungen
   const sepIds = new Set(db.accounts.filter(sep).map(a => a.id));
   // Statistik/Monatsfluss: ohne separat geführte Konten und ohne Umbuchungen zwischen eigenen Konten
-  const own = db.tx.filter(t => !sepIds.has(t.account) && t.cat !== 'Umbuchung');
+  const own = db.tx.filter(t => !sepIds.has(t.account) && !t.club && t.cat !== 'Umbuchung');
   const curKey = monthKey(today());
 
   // Übersicht
@@ -526,7 +530,7 @@ function render() {
   const after = new Map(), run = Object.fromEntries(db.accounts.map(a => [a.id, a.start]));
   for (const t of [...db.tx].sort(chrono)) after.set(t, run[t.account] = (run[t.account] ?? 0) + signed(t));
   // Filter Konto + Monat; Liste nach Monaten gegliedert (Überschrift mit Monatssumme)
-  const accF = $('#txFilter').value, base = db.tx.filter(t => !accF || t.account === accF);
+  const accF = $('#txFilter').value, base = db.tx.filter(t => !accF || t.account === accF || t.club === accF);
   const monthsHave = [...new Set(base.map(t => monthKey(t.date)))].sort().reverse();
   const mv = $('#txMonth').value;
   $('#txMonth').innerHTML = '<option value="">Alle Monate</option>' + monthsHave.map(k => `<option value="${k}">${monthLabel(k)}</option>`).join('');
@@ -537,13 +541,13 @@ function render() {
   $('#txList').innerHTML = list.length ? list.map((t, i) => (i && monthKey(list[i - 1].date) === monthKey(t.date) ? '' : `
     <tr class="mhead"><td colspan="5"><div class="row" style="margin:0"><b>${monthLabel(monthKey(t.date))}</b>
       <span><span class="pos">+${eur(mSum[monthKey(t.date)].inc)}</span> · <span class="neg">−${eur(mSum[monthKey(t.date)].out)}</span></span></div></td></tr>`) + `
-    <tr><td><div class="who">${avatar(t.cat)}<div style="min-width:0"><b title="${esc(t.note)}">${esc(t.note || t.cat)}</b>
+    <tr><td><div class="who">${avatar(t.cat)}<div style="min-width:0"><b title="${esc(t.note)}">${esc(t.note || t.cat)}</b>${t.club && byId[t.club] ? `<span class="tag club">🏛 ${esc(byId[t.club].name)}</span>` : ''}
       <select class="cat" data-cat-tx="${t.id}" aria-label="Kategorie">${catOpts.replace(`<option>${esc(t.cat)}</option>`, `<option selected>${esc(t.cat)}</option>`)}</select></div></div></td>
     <td class="hide-sm label">${esc(accName[t.account] || '–')}</td>
     <td class="label">${deDate(t.date)}</td>
     <td class="num"><b class="${t.kind === 'in' ? 'pos' : 'neg'}">${eur(signed(t))}</b>
       <small class="label" style="display:block;font-size:11px" title="Kontostand nach dieser Buchung">Stand: ${eur(after.get(t))}</small></td>
-    <td class="num"><button class="link del" data-del-tx="${t.id}" aria-label="Buchung löschen">✕</button></td></tr>`).join('')
+    <td class="num" style="white-space:nowrap"><button class="link clubbtn${t.club ? ' on' : ''}" data-club-tx="${t.id}" title="${t.club ? 'Vereins-Markierung entfernen' : 'Als Vereinsbuchung markieren'}" aria-label="Verein">🏛</button><button class="link del" data-del-tx="${t.id}" aria-label="Buchung löschen">✕</button></td></tr>`).join('')
     : '<tr><td colspan="5" class="empty">Noch keine Buchungen.</td></tr>';
 
   // Statistik
@@ -683,9 +687,12 @@ document.addEventListener('click', e => {
     const n = db.tx.filter(t => t.account === d.delAcc).length;
     if (!confirm(`Konto löschen?${n ? ` Dabei werden auch ${n} Buchungen gelöscht.` : ''}`)) return;
     db.accounts = db.accounts.filter(a => a.id !== d.delAcc); db.tx = db.tx.filter(t => t.account !== d.delAcc);
-    db.accounts.forEach(a => { if (a.parent === d.delAcc) a.parent = null; }); // Unterkonten werden eigenständig
+    db.accounts.forEach(a => { if (a.parent === d.delAcc) a.parent = null; });
+    db.tx.forEach(t => { if (t.club === d.delAcc) delete t.club; });
+    for (const k in db.clubRules || {}) if (db.clubRules[k] === d.delAcc) delete db.clubRules[k]; // Unterkonten werden eigenständig
     save();
   }
+  if (d.clubTx) toggleClub(db.tx.find(t => t.id === d.clubTx));
   if (d.delTx && confirm('Buchung löschen?')) { db.tx = db.tx.filter(t => t.id !== d.delTx); save(); }
   if (d.delGoal && confirm('Sparziel löschen?')) { db.goals = db.goals.filter(g => g.id !== d.delGoal); save(); }
 });
@@ -716,6 +723,42 @@ $('#ownNamesForm').onsubmit = e => {
   const n = recategorize(); save();
   alert(`Gespeichert. ${n} Buchungen neu eingeordnet.`);
 };
+// Buchung als Vereinsbuchung markieren: bleibt auf ihrem Bankkonto (Stand stimmt), zählt aber zur Vereinskasse
+// und nicht zur eigenen Statistik. Die Vereinskasse liegt automatisch auf diesem Bankkonto (heldIn).
+function toggleClub(t) {
+  db.clubRules ||= {};
+  const payee = payeeOf(t.note), same = db.tx.filter(x => x !== t && x.note && payeeOf(x.note) === payee);
+  if (t.club) {
+    const n = same.filter(x => x.club === t.club).length;
+    delete t.club;
+    if (payee && db.clubRules[payee]) {
+      delete db.clubRules[payee];
+      if (n && confirm(`Auch ${n === 1 ? "die andere Buchung" : `die ${n} anderen Buchungen`} von „${t.note.split(' · ')[0]}“ nicht mehr dem Verein zuordnen?`)) same.forEach(x => delete x.club);
+    }
+    return save();
+  }
+  let clubs = db.accounts.filter(a => a.separate && !a.group);
+  if (!clubs.length) {
+    if (!confirm('Es gibt noch keine Vereinskasse. Jetzt eine anlegen?')) return;
+    const name = prompt('Name der Vereinskasse:', 'Vereinskasse')?.trim(); if (!name) return;
+    const start = toCents(prompt('Wie viel Vereinsgeld lag VOR den markierten Buchungen schon auf dem Konto? (€)', '0') || '0') ?? 0;
+    db.accounts.push({ id: id(), name, start, separate: true, heldIn: t.account, parent: null });
+    clubs = db.accounts.filter(a => a.separate && !a.group);
+  }
+  let club = clubs[0];
+  if (clubs.length > 1) {
+    const i = Number(prompt('Zu welcher Kasse gehört die Buchung?\n' + clubs.map((c, i) => `${i + 1} = ${c.name}`).join('\n'), '1')) - 1;
+    club = clubs[i]; if (!club) return;
+  }
+  t.club = club.id;
+  if (!club.heldIn) club.heldIn = t.account;
+  if (payee) {
+    db.clubRules[payee] = club.id;
+    const rest = same.filter(x => !x.club);
+    if (rest.length && confirm(`Auch ${rest.length === 1 ? "die andere Buchung" : `die ${rest.length} anderen Buchungen`} von „${t.note.split(' · ')[0]}“ dem Verein „${club.name}“ zuordnen? (Neue Importe von diesem Empfänger werden künftig automatisch zugeordnet.)`)) rest.forEach(x => x.club = club.id);
+  }
+  save();
+}
 $('#recat').onclick = () => { const n = recategorize(); save(); alert(n ? `${n} Buchungen neu eingeordnet.` : 'Alles ist bereits richtig eingeordnet.'); };
 // Löscht alle angezeigten Buchungen – also gefiltert nach Konto und/oder Monat, wenn oben gewählt
 $('#delAllTx').onclick = () => {
@@ -872,7 +915,8 @@ function addRows(account, rows) {
     const key = `${date}|${amount}|${note}`;
     if (have.get(key) > 0) { have.set(key, have.get(key) - 1); dup++; continue; }
     const kind = amount > 0 ? 'in' : 'out';
-    db.tx.push({ id: id(), date, kind, amount: Math.abs(amount), account, cat: autoCat(note, kind), note });
+    const club = (db.clubRules || {})[payeeOf(note)];
+    db.tx.push({ id: id(), date, kind, amount: Math.abs(amount), account, cat: autoCat(note, kind), note, ...(db.accounts.some(a => a.id === club) ? { club } : {}) });
     added++;
   }
   markTransfers();
@@ -1242,7 +1286,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Neue App-Version: sw.js nie aus dem Cache laden; übernimmt ein neuer Service Worker, solange gesperrt, einmal neu laden
-const APP_VERSION = '2026-11-30 · 13';
+const APP_VERSION = '2026-11-30 · 14';
 $('#appVersion').textContent = $('#lockVersion').textContent = 'App-Version ' + APP_VERSION;
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update());
