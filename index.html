@@ -461,7 +461,8 @@ function render() {
   const byId = Object.fromEntries(db.accounts.map(a => [a.id, a]));
   const top = a => !byId[a.parent];
   const kids = id => db.accounts.filter(a => a.parent === id);
-  const sep = a => !!(a.separate || byId[a.parent]?.separate);
+  // Ordner, dessen Konten alle separat sind (z. B. Vereinskasse), gilt selbst als separat
+  const sep = a => !!(a.separate || byId[a.parent]?.separate || (a.group && kids(a.id).length && kids(a.id).every(k => k.separate)));
   const label = a => top(a) ? a.name : `${byId[a.parent].name} › ${a.name}`;
   const accName = Object.fromEntries(db.accounts.map(a => [a.id, label(a)]));
   // Separates Geld, das physisch auf einem privaten Konto liegt (heldIn), wird dort als "nicht frei" abgezogen
@@ -486,10 +487,8 @@ function render() {
   const debtLeft = (db.debts || []).reduce((s, d) => s + debtRest(d), 0);
   $('#sumDebt').textContent = debtLeft ? `Schulden: ${eur(debtLeft)} · Nettovermögen: ${eur(total - debtLeft)}` : '';
   $('#sumFree').textContent = resTotal ? `davon für Sparziele zurückgelegt: ${eur(resTotal)} · frei verfügbar: ${eur(total - resTotal)}` : '';
-  $('#accChips').innerHTML = db.accounts.filter(a => top(a) && !sep(a)).map(a => {
-    const hd = [a, ...kids(a.id)].flatMap(k => holds(k.id));
-    return `<span class="chip">${esc(a.name)} · ${eur(groupFree(a))}${hd.map(h => `<br><small>🏛 ${esc(h.name)} ${eur(balance(h))} · separat</small>`).join('')}</span>`;
-  }).join('');
+  $('#accChips').innerHTML = db.accounts.filter(top).map(a =>
+    `<span class="chip">${esc(a.name)} · ${eur(groupFree(a))}${sep(a) ? '<br><small>🏛 separat · nicht im Gesamtvermögen</small>' : ''}</span>`).join('');
   const sepAccs = real.filter(sep);
   $('#sepCard').hidden = !sepAccs.length;
   $('#sepTotal').textContent = eur(sepAccs.reduce((s, a) => s + balance(a), 0));
