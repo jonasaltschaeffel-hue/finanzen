@@ -496,13 +496,19 @@ function render() {
     ${sep(a) && !a.group ? `<div class="acc-ctl"><select data-acc-held="${a.id}" aria-label="Geld liegt auf">
         <option value="">Geld liegt auf: – (nirgends abziehen)</option>${real.filter(p => !sep(p)).map(p => `<option value="${p.id}" ${a.heldIn === p.id ? 'selected' : ''}>Geld liegt auf ${esc(label(p))} → dort abziehen</option>`).join('')}</select></div>` : ''}`;
   const drag = a => kids(a.id).length ? '' : `draggable="true" data-drag="${a.id}"`;
+  const groupNote = (a, ks) => {
+    const mine = [a, ...ks].filter(k => !k.group && sep(k) === sep(a));
+    const bank = mine.reduce((s, k) => s + balance(k), 0), hd = mine.flatMap(k => holds(k.id)), res = mine.reduce((s, k) => s + reservedOn(k.id), 0);
+    return (hd.length ? `<div class="label" style="font-size:12px">Bank gesamt: ${eur(bank)} · davon nicht deins: ${hd.map(h => `${esc(h.name)} ${eur(balance(h))}`).join(', ')}</div>` : '')
+      + (res ? `<div class="label" style="font-size:12px">🎯 für Sparziele zurückgelegt: ${eur(res)} · frei: ${eur(groupBal(a) - res)}</div>` : '');
+  };
   $('#accList').innerHTML = (tops.length ? `<div class="dropzone" data-drop="">Hierher ziehen = eigenständiges Konto</div>` : '') + (tops.length ? tops.map(a => {
     const ks = kids(a.id), n = db.tx.filter(t => t.account === a.id).length, bal = groupBal(a);
     return `<div class="card" data-drop="${a.id}" ${drag(a)}><div class="who"><div class="avatar" style="background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent)">${a.group ? '📁' : '🏦'}</div>
         <b>${esc(a.name)}</b>${sep(a) ? '<span class="tag">separat</span>' : ''}</div>
       <div class="big ${bal < 0 ? 'neg' : ''}" style="margin-top:14px">${eur(bal)}</div>
       <div class="label">${ks.length ? `Summe aus ${a.group ? '' : 'Hauptkonto und '}${ks.length} ${ks.length > 1 ? 'Unterkonten' : 'Unterkonto'}` : a.group ? 'Leerer Ordner – Konten hierher ziehen' : `${n} Buchungen`}</div>
-      ${ks.length ? heldNote(a) : ''}
+      ${ks.length ? groupNote(a, ks) : ''}
       ${ks.length ? `<div class="subs">${a.group ? '' : `<div class="row"><span>Hauptkonto</span><b>${eur(val(a))}</b></div>`}` + ks.map(k => `
         <div class="sub" ${drag(k)}><div class="row"><span>↳ ${esc(k.name)}${sep(k) && !sep(a) ? ' <span class="tag">separat</span>' : ''}</span><b>${eur(val(k))}</b></div>${heldNote(k)}${ctl(k)}</div>`).join('') + '</div>' : heldNote(a)}
       ${ctl(a)}</div>`;
@@ -1286,7 +1292,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Neue App-Version: sw.js nie aus dem Cache laden; übernimmt ein neuer Service Worker, solange gesperrt, einmal neu laden
-const APP_VERSION = '2026-11-30 · 14';
+const APP_VERSION = '2026-11-30 · 15';
 $('#appVersion').textContent = $('#lockVersion').textContent = 'App-Version ' + APP_VERSION;
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update());
