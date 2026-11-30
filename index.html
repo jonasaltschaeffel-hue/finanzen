@@ -85,6 +85,13 @@
   .empty { color:var(--muted); font-size:14px; text-align:center; padding:20px 0; }
   .accs { display:grid; grid-template-columns:repeat(auto-fill, minmax(220px,1fr)); gap:18px; }
   .accs .card { margin:0; }
+  .acc-ctl { display:flex; gap:8px; align-items:center; margin-top:12px; }
+  .acc-ctl select { flex:1; padding:5px 8px; font-size:12px; }
+  label.chk { flex-direction:row; align-items:center; gap:6px; font-size:12px; }
+  .subs { margin-top:12px; border-top:1px solid var(--line); padding-top:4px; font-size:14px; }
+  .sub { border-bottom:1px dashed var(--line); padding-bottom:8px; }
+  .sub .acc-ctl { margin-top:4px; }
+  .tag { display:inline-block; font-size:11px; font-weight:600; padding:2px 8px; border-radius:99px; margin-left:6px; background:color-mix(in srgb, #eab308 20%, transparent); color:#a16207; }
   .catrow { display:grid; grid-template-columns:38px 1fr auto; gap:12px; align-items:center; margin:14px 0; }
   .catrow .bar { margin-top:6px; }
   .donutwrap { display:grid; grid-template-columns:220px 1fr; gap:28px; align-items:center; }
@@ -145,6 +152,11 @@
   <section id="overview" class="active">
     <h1 class="title">Übersicht</h1>
     <div class="card hero"><div class="label">Gesamtvermögen</div><div class="big" id="sumTotal"></div><div class="chips" id="accChips"></div></div>
+    <div class="card" id="sepCard" hidden>
+      <div class="row" style="margin-top:0"><h2>Separat geführt</h2><b class="big" id="sepTotal" style="margin:0"></b></div>
+      <p class="label" style="margin-top:0">Liegt auf deinen Konten, zählt aber nicht zum Gesamtvermögen und nicht zu Einnahmen/Ausgaben.</p>
+      <div id="sepList"></div>
+    </div>
     <div class="grid">
       <div class="card stat"><div class="ico pos">↓</div><div><div class="label">Einnahmen diesen Monat</div><div class="big pos" id="sumIn"></div></div></div>
       <div class="card stat"><div class="ico neg">↑</div><div><div class="label">Ausgaben diesen Monat</div><div class="big neg" id="sumOut"></div></div></div>
@@ -179,6 +191,8 @@
       <form id="accForm">
         <label>Name<input name="name" required placeholder="z. B. Girokonto"></label>
         <label>Anfangssaldo (€)<input name="start" required inputmode="decimal" placeholder="0,00"></label>
+        <label>Unterkonto von<select name="parent" id="accParent"></select></label>
+        <label class="chk" title="Zählt nicht zum Gesamtvermögen und nicht in Einnahmen/Ausgaben"><input type="checkbox" name="separate">separat anzeigen</label>
         <button class="primary">Hinzufügen</button>
       </form>
     </div>
@@ -389,20 +403,34 @@ function catList(tx, months) {
 }
 
 function render() {
-  const accName = Object.fromEntries(db.accounts.map(a => [a.id, a.name]));
+  // Konten-Struktur: eine Ebene Unterkonten (parent), "separat" = eigenes Geld-Töpfchen außerhalb von Vermögen & Statistik
+  const byId = Object.fromEntries(db.accounts.map(a => [a.id, a]));
+  const top = a => !byId[a.parent];
+  const kids = id => db.accounts.filter(a => a.parent === id);
+  const sep = a => !!(a.separate || byId[a.parent]?.separate);
+  const label = a => top(a) ? a.name : `${byId[a.parent].name} › ${a.name}`;
+  const accName = Object.fromEntries(db.accounts.map(a => [a.id, label(a)]));
+  const groupBal = a => balance(a) + kids(a.id).filter(k => sep(k) === sep(a)).reduce((s, k) => s + balance(k), 0);
+  const ordered = db.accounts.filter(top).flatMap(a => [a, ...kids(a.id)]);
+  const sepIds = new Set(db.accounts.filter(sep).map(a => a.id));
+  const own = db.tx.filter(t => !sepIds.has(t.account));
   const curKey = monthKey(today());
 
   // Übersicht
-  const total = db.accounts.reduce((s, a) => s + balance(a), 0);
-  const cur = monthFlow(db.tx, curKey);
+  const total = db.accounts.filter(a => !sep(a)).reduce((s, a) => s + balance(a), 0);
+  const cur = monthFlow(own, curKey);
   $('#sumTotal').textContent = eur(total);
-  $('#accChips').innerHTML = db.accounts.map(a => `<span class="chip">${esc(a.name)} · ${eur(balance(a))}</span>`).join('');
+  $('#accChips').innerHTML = db.accounts.filter(a => top(a) && !sep(a)).map(a => `<span class="chip">${esc(a.name)} · ${eur(groupBal(a))}</span>`).join('');
+  const sepAccs = ordered.filter(sep);
+  $('#sepCard').hidden = !sepAccs.length;
+  $('#sepTotal').textContent = eur(sepAccs.reduce((s, a) => s + balance(a), 0));
+  $('#sepList').innerHTML = sepAccs.map(a => `<div class="row"><span>${esc(label(a))}</span><b>${eur(balance(a))}</b></div>`).join('');
   $('#sumIn').textContent = eur(cur.inc);
   $('#sumOut').textContent = eur(cur.out);
   $('#sumNet').textContent = eur(cur.inc - cur.out);
   $('#sumNet').className = 'big ' + (cur.inc - cur.out >= 0 ? 'pos' : 'neg');
 
-  const months = lastMonths(6).map(m => ({ ...m, ...monthFlow(db.tx, m.key) }));
+  const months = lastMonths(6).map(m => ({ ...m, ...monthFlow(own, m.key) }));
   const max = Math.max(1, ...months.flatMap(m => [m.inc, m.out]));
   $('#months').innerHTML = months.map(m => `
     <div class="month" title="Einnahmen ${eur(m.inc)} · Ausgaben ${eur(m.out)}">
@@ -410,19 +438,31 @@ function render() {
       <span class="label">${m.label}</span>
     </div>`).join('');
 
-  const oc = catList(db.tx.filter(t => monthKey(t.date) === curKey), 1);
+  const oc = catList(own.filter(t => monthKey(t.date) === curKey), 1);
   $('#cats').innerHTML = oc.html || '<p class="empty">Noch keine Ausgaben in diesem Monat.</p>';
 
-  // Konten
-  $('#accList').innerHTML = db.accounts.length ? db.accounts.map(a => {
-    const n = db.tx.filter(t => t.account === a.id).length;
-    return `<div class="card"><div class="row" style="margin:0"><div class="who"><div class="avatar" style="background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent)">🏦</div><b>${esc(a.name)}</b></div>
-      <button class="link del" data-del-acc="${a.id}" aria-label="Konto löschen">✕</button></div>
-      <div class="big ${balance(a) < 0 ? 'neg' : ''}" style="margin-top:14px">${eur(balance(a))}</div>
-      <div class="label">${n} Buchungen</div></div>`;
+  // Konten: Hauptkonto-Karten mit Unterkonten; je Konto Auswahl "Unterkonto von …" und Schalter "separat"
+  const tops = db.accounts.filter(top);
+  const ctl = a => `<div class="acc-ctl">
+      <select data-acc-parent="${a.id}" aria-label="Oberkonto" ${kids(a.id).length ? 'disabled title="Hat selbst Unterkonten"' : ''}>
+        <option value="">Eigenständiges Konto</option>${tops.filter(p => p.id !== a.id).map(p => `<option value="${p.id}" ${a.parent === p.id ? 'selected' : ''}>Unterkonto von ${esc(p.name)}</option>`).join('')}</select>
+      <label class="chk"><input type="checkbox" data-acc-sep="${a.id}" ${a.separate ? 'checked' : ''}>separat</label>
+      <button class="link del" data-del-acc="${a.id}" aria-label="Konto ${esc(a.name)} löschen">✕</button></div>`;
+  $('#accList').innerHTML = tops.length ? tops.map(a => {
+    const ks = kids(a.id), n = db.tx.filter(t => t.account === a.id).length, bal = groupBal(a);
+    return `<div class="card"><div class="who"><div class="avatar" style="background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent)">🏦</div>
+        <b>${esc(a.name)}</b>${sep(a) ? '<span class="tag">separat</span>' : ''}</div>
+      <div class="big ${bal < 0 ? 'neg' : ''}" style="margin-top:14px">${eur(bal)}</div>
+      <div class="label">${ks.length ? `Summe aus Hauptkonto und ${ks.length} Unterkonto${ks.length > 1 ? 'n' : ''}` : `${n} Buchungen`}</div>
+      ${ks.length ? `<div class="subs"><div class="row"><span>Hauptkonto</span><b>${eur(balance(a))}</b></div>` + ks.map(k => `
+        <div class="sub"><div class="row"><span>↳ ${esc(k.name)}${sep(k) && !sep(a) ? ' <span class="tag">separat</span>' : ''}</span><b>${eur(balance(k))}</b></div>${ctl(k)}</div>`).join('') + '</div>' : ''}
+      ${ctl(a)}</div>`;
   }).join('') : '<div class="card empty">Noch keine Konten – leg oben dein erstes Konto an.</div>';
+  const pv = $('#accParent').value;
+  $('#accParent').innerHTML = '<option value="">– keins (eigenständig) –</option>' + tops.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  if (byId[pv]) $('#accParent').value = pv;
 
-  const opts = db.accounts.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('');
+  const opts = ordered.map(a => `<option value="${a.id}">${esc(label(a))}</option>`).join('');
   $('#txAcc').innerHTML = opts;
   for (const sel of ['#csvAcc', '#pdfAcc']) { const v = $(sel).value; $(sel).innerHTML = opts; if (accName[v]) $(sel).value = v; }
   const f = $('#txFilter').value;
@@ -448,7 +488,7 @@ function render() {
   const p = $('#period').value, now = new Date();
   const nMonths = p === 'y' ? now.getMonth() + 1 : Number(p);
   const from = lastMonths(nMonths)[0].key;
-  const ptx = db.tx.filter(t => monthKey(t.date) >= from);
+  const ptx = own.filter(t => monthKey(t.date) >= from);
   const sIn = ptx.filter(t => t.kind === 'in').reduce((s, t) => s + t.amount, 0);
   const sc = catList(ptx, nMonths);
   $('#stIn').textContent = eur(sIn);
@@ -465,8 +505,8 @@ function render() {
     const k = payeeOf(t.note); byPayee[k] ||= { name: t.note.split(' · ')[0], cat: t.cat, sum: 0, n: 0 };
     byPayee[k].sum += t.amount; byPayee[k].n++;
   }
-  const top = Object.values(byPayee).sort((a, b) => b.sum - a.sum).slice(0, 8);
-  $('#stPayees').innerHTML = top.length ? '<table><tbody>' + top.map(x => `
+  const topPayees = Object.values(byPayee).sort((a, b) => b.sum - a.sum).slice(0, 8);
+  $('#stPayees').innerHTML = topPayees.length ? '<table><tbody>' + topPayees.map(x => `
     <tr><td><div class="who">${avatar(x.cat)}<div><b>${esc(x.name)}</b><small>${x.n}× · ${esc(x.cat)}</small></div></div></td>
     <td class="num neg">${eur(-x.sum)}</td></tr>`).join('') + '</tbody></table>' : '<p class="empty">Keine Daten im gewählten Zeitraum.</p>';
 
@@ -506,7 +546,7 @@ function readAmount(form, field) {
 
 $('#accForm').onsubmit = e => {
   e.preventDefault(); const f = e.target; const start = readAmount(f, 'start'); if (start === null) return;
-  db.accounts.push({ id: id(), name: f.name.value.trim(), start }); f.reset(); save();
+  db.accounts.push({ id: id(), name: f.name.value.trim(), start, parent: f.parent.value || null, separate: f.separate.checked }); f.reset(); save();
 };
 
 $('#txForm').onsubmit = e => {
@@ -536,12 +576,21 @@ document.addEventListener('click', e => {
   if (d.delAcc) {
     const n = db.tx.filter(t => t.account === d.delAcc).length;
     if (!confirm(`Konto löschen?${n ? ` Dabei werden auch ${n} Buchungen gelöscht.` : ''}`)) return;
-    db.accounts = db.accounts.filter(a => a.id !== d.delAcc); db.tx = db.tx.filter(t => t.account !== d.delAcc); save();
+    db.accounts = db.accounts.filter(a => a.id !== d.delAcc); db.tx = db.tx.filter(t => t.account !== d.delAcc);
+    db.accounts.forEach(a => { if (a.parent === d.delAcc) a.parent = null; }); // Unterkonten werden eigenständig
+    save();
   }
   if (d.delTx && confirm('Buchung löschen?')) { db.tx = db.tx.filter(t => t.id !== d.delTx); save(); }
   if (d.delGoal && confirm('Sparziel löschen?')) { db.goals = db.goals.filter(g => g.id !== d.delGoal); save(); }
 });
 
+// Konto umhängen (Unterkonto von …) bzw. als separat markieren
+document.addEventListener('change', e => {
+  const d = e.target.dataset, a = db.accounts.find(x => x.id === (d.accParent ?? d.accSep));
+  if (!a) return;
+  if (d.accParent !== undefined) a.parent = e.target.value || null; else a.separate = e.target.checked;
+  save();
+});
 // Kategorie ändern -> für diesen Empfänger merken und auf alle seine Buchungen anwenden
 document.addEventListener('change', e => {
   const tid = e.target.dataset.catTx; if (!tid) return;
