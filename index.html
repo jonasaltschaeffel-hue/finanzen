@@ -139,6 +139,7 @@
       <button class="primary" id="lockBtn">Entsperren</button>
       <button type="button" class="link" id="modeToggle" style="text-align:center"></button>
       <button type="button" class="link del" id="resetAll" style="text-align:center">Passwort vergessen? Daten auf diesem Gerät löschen</button>
+      <p class="label" id="lockVersion" style="font-size:11px;text-align:center;margin:0"></p>
     </form>
   </div>
 </div>
@@ -176,6 +177,7 @@
       <h2>Daten &amp; Sicherheit</h2>
       <p class="label" style="margin-top:0" id="secText"></p>
       <p class="label" id="syncStatus"></p>
+      <p class="label" id="appVersion" style="font-size:11px"></p>
       <form id="syncSetup" hidden style="margin-bottom:14px">
         <label>Benutzername<input name="user" autocomplete="username" autocapitalize="off" spellcheck="false" required></label>
         <label>Aktuelles Passwort<input type="password" name="pw" autocomplete="current-password" required></label>
@@ -1176,7 +1178,13 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) hiddenAt = Date.now(); else if (cryptoKey && Date.now() - hiddenAt > 5 * 60e3) lock();
 });
 
-if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js');
+// Neue App-Version: sw.js nie aus dem Cache laden; übernimmt ein neuer Service Worker, solange gesperrt, einmal neu laden
+const APP_VERSION = '2026-11-30 · 10';
+$('#appVersion').textContent = $('#lockVersion').textContent = 'App-Version ' + APP_VERSION;
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update());
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!cryptoKey) location.reload(); });
+}
 $('#txForm').date.value = today();
 </script>
 </body>
