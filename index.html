@@ -92,6 +92,7 @@
   .dragging .dropzone { display:block; }
   .over { outline:2px dashed var(--accent); outline-offset:3px; }
   .acc-ctl select { flex:1; padding:5px 8px; font-size:12px; }
+  [hidden] { display:none !important; } /* sonst überschreibt display:flex bei label das hidden-Attribut */
   label.chk { flex-direction:row; align-items:center; gap:6px; font-size:12px; }
   .subs { margin-top:12px; border-top:1px solid var(--line); padding-top:4px; font-size:14px; }
   .sub { border-bottom:1px dashed var(--line); padding-bottom:8px; }
@@ -140,6 +141,7 @@
       <label id="userWrap">Benutzername<input name="user" autocomplete="username" autocapitalize="off" spellcheck="false"></label>
       <label>Passwort<input type="password" name="pw" autocomplete="current-password" required></label>
       <label id="pw2Wrap">Passwort wiederholen<input type="password" name="pw2" autocomplete="new-password"></label>
+      <label class="chk"><input type="checkbox" name="remember">Dieses Gerät merken (angemeldet bleiben)</label>
       <p class="err" id="lockErr"></p>
       <button class="primary" id="lockBtn">Entsperren</button>
       <button type="button" class="link" id="modeToggle" style="text-align:center"></button>
@@ -1301,6 +1303,21 @@ function showMode() {
 $('#modeToggle').onclick = () => { mode = mode === 'new' ? 'login' : 'new'; showMode(); };
 showMode();
 
+// "Gerät merken": nicht exportierbarer AES-Schlüssel in IndexedDB – die App kann ihn benutzen, aber kein Skript kann ihn auslesen
+const idb = (rw, fn) => new Promise((ok, no) => {
+  const r = indexedDB.open('finanzen', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('k');
+  r.onerror = () => no(r.error);
+  r.onsuccess = () => { const t = r.result.transaction('k', rw), q = fn(t.objectStore('k')); t.oncomplete = () => ok(q.result); t.onerror = () => no(t.error); };
+});
+const Remember = { get: () => idb('readonly', s => s.get('key')), set: k => idb('readwrite', s => s.put(k, 'key')), forget: () => idb('readwrite', s => s.delete('key')) };
+let remembered = false;
+if (mode === 'unlock') Remember.get().then(async k => {
+  if (!k || cryptoKey) return;
+  try { salt = unb64(box.salt); db = await decrypt(box, k); cryptoKey = k; remembered = true; db.rules ||= {}; openApp(); }
+  catch { Remember.forget(); } // Schlüssel passt nicht mehr zum Tresor -> normal mit Passwort entsperren
+}).catch(() => {});
+
 function openApp() {
   lf.reset(); $('#lock').hidden = true; document.body.classList.remove('locked');
   $('#secText').textContent = Sync.user
@@ -1335,6 +1352,7 @@ lf.onsubmit = async e => {
       } else { salt = crypto.getRandomValues(new Uint8Array(16)); cryptoKey = await deriveKey(pw, salt); db = { accounts: [], tx: [], goals: [] }; }
     }
     db.rules ||= {};
+    if (lf.remember.checked) remembered = await Remember.set(cryptoKey).then(() => true, () => false);
     if (mode === 'new') { await save(); localStorage.removeItem(KEY); } else if (mode === 'login') await persist();
     openApp();
   } catch (err) {
@@ -1357,19 +1375,19 @@ $('#syncSetup').onsubmit = async e => {
 };
 $('#resetAll').onclick = () => {
   if (confirm('Wirklich alle Daten auf DIESEM Gerät löschen?' + (Sync.user ? ' (Der verschlüsselte Stand in der Cloud bleibt erhalten – du kannst dich danach wieder anmelden.)' : ' Das kann nicht rückgängig gemacht werden.'))) {
-    localStorage.removeItem(EKEY); localStorage.removeItem(KEY); Sync.forget(); location.reload();
+    localStorage.removeItem(EKEY); localStorage.removeItem(KEY); Sync.forget(); Remember.forget().finally(() => location.reload());
   }
 };
 const lock = () => saving.then(() => location.reload());
-$('#lockNow').onclick = lock;
+$('#lockNow').onclick = () => Remember.forget().finally(lock); // Sperren meldet das gemerkte Gerät ab
 // Automatisch sperren, wenn die App länger als 5 Minuten im Hintergrund war
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) hiddenAt = Date.now(); else if (cryptoKey && Date.now() - hiddenAt > 5 * 60e3) lock();
+  if (document.hidden) hiddenAt = Date.now(); else if (cryptoKey && !remembered && Date.now() - hiddenAt > 5 * 60e3) lock();
 });
 
 // Neue App-Version: sw.js nie aus dem Cache laden; übernimmt ein neuer Service Worker, solange gesperrt, einmal neu laden
-const APP_VERSION = '2026-11-30 · 17';
+const APP_VERSION = '2026-12-01 · 18';
 $('#appVersion').textContent = $('#lockVersion').textContent = 'App-Version ' + APP_VERSION;
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update());
