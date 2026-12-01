@@ -184,6 +184,7 @@
       <div class="row" style="margin-top:0"><h2>Finanzfluss – letzte 6 Monate</h2><div class="legend"><span><i class="in"></i>Einnahmen</span><span><i class="out"></i>Ausgaben</span></div></div>
       <div class="months" id="months"></div>
     </div>
+    <div class="card"><h2 id="catsTitle">Ausgaben nach Kategorie</h2><div id="cats"></div></div>
     <div class="card">
       <h2>Daten &amp; Sicherheit</h2>
       <p class="label" style="margin-top:0" id="secText"></p>
@@ -267,16 +268,6 @@
       </div>
     </div>
     <div class="card">
-      <h2>Eigene Kategorien</h2>
-      <form id="catForm">
-        <label>Name<input name="name" required maxlength="40" placeholder="z. B. Haustier"></label>
-        <label>Symbol<input name="icon" maxlength="4" placeholder="🐶" style="width:70px"></label>
-        <label>Farbe<input name="color" type="color" value="#6366f1"></label>
-        <button class="primary">Anlegen</button>
-      </form>
-      <div id="ownCats"></div>
-    </div>
-    <div class="card">
       <div class="row" style="margin-top:0"><h2>Alle Buchungen</h2>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <select id="txMonth" aria-label="Monat"><option value="">Alle Monate</option></select>
@@ -292,6 +283,16 @@
       </form>
       <table><thead><tr><th>Empfänger &amp; Kategorie</th><th class="hide-sm">Konto</th><th>Datum</th><th class="num">Betrag / Stand</th><th></th></tr></thead><tbody id="txList"></tbody></table>
     </div>
+    <details class="card">
+      <summary class="label" style="cursor:pointer">⚙ Eigene Kategorien verwalten</summary>
+      <form id="catForm" style="margin-top:14px">
+        <label>Name<input name="name" required maxlength="40" placeholder="z. B. Haustier"></label>
+        <label>Symbol<input name="icon" maxlength="4" placeholder="🐶" style="width:70px"></label>
+        <label>Farbe<input name="color" type="color" value="#6366f1"></label>
+        <button class="primary">Anlegen</button>
+      </form>
+      <div id="ownCats"></div>
+    </details>
   </section>
 
   <section id="stats">
@@ -530,12 +531,14 @@ function render() {
     </button>`).join('');
   const mtx = own.filter(t => monthKey(t.date) === ovMonth);
   const mIn = catList(mtx, 1, 'in'), mOut = catList(mtx, 1);
+  // eigene Karte weiter unten; folgt dem ausgewählten Monat (beim Öffnen: dieser Monat)
+  $('#catsTitle').textContent = 'Ausgaben nach Kategorie – ' + (ovMonth === curKey ? 'dieser Monat' : monthLabel(ovMonth));
+  $('#cats').innerHTML = mOut.html || '<p class="empty">Keine Ausgaben in diesem Monat.</p>';
   const biggest = [...mtx].sort((a, b) => b.amount - a.amount).slice(0, 5);
   $('#monthDetail').innerHTML = `
     <div class="row" style="margin-top:0"><h2 style="margin:0">${monthLabel(ovMonth)} im Detail</h2>
       <button class="link" data-goto-month="${ovMonth}">Alle ${mtx.length} Buchungen ansehen →</button></div>
     <h2 style="margin-top:18px">Einnahmen nach Kategorie</h2>${mIn.html || '<p class="empty">Keine Einnahmen in diesem Monat.</p>'}
-    <h2 style="margin-top:18px">Ausgaben nach Kategorie</h2>${mOut.html || '<p class="empty">Keine Ausgaben in diesem Monat.</p>'}
     <h2 style="margin-top:18px">Größte Buchungen</h2>${biggest.length ? biggest.map(t => `
       <div class="row"><div class="who">${avatar(t.cat)}<div style="min-width:0"><b>${esc(t.note || t.cat)}</b><small class="label" style="display:block">${deDate(t.date)} · ${esc(t.cat)}</small></div></div>
       <b class="${t.kind === 'in' ? 'pos' : 'neg'}">${eur(signed(t))}</b></div>`).join('') : '<p class="empty">Keine Buchungen in diesem Monat.</p>'}`;
@@ -1470,7 +1473,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Neue App-Version: sw.js nie aus dem Cache laden; übernimmt ein neuer Service Worker, solange gesperrt, einmal neu laden
-const APP_VERSION = '2026-12-01 · 21';
+const APP_VERSION = '2026-12-01 · 22';
 $('#appVersion').textContent = $('#lockVersion').textContent = 'App-Version ' + APP_VERSION;
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update());
