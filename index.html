@@ -280,6 +280,7 @@
       <div class="row" style="margin-top:0"><h2>Alle Buchungen</h2>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <select id="txMonth" aria-label="Monat"><option value="">Alle Monate</option></select>
+          <select id="txCat" aria-label="Kategorie"><option value="">Alle Kategorien</option></select>
           <select id="txFilter" aria-label="Konto"><option value="">Alle Konten</option></select></div></div>
       <p class="label" style="margin-top:0">Kategorie ändern: Die App merkt sich das für alle Buchungen mit diesem Empfänger.
         <span style="float:right"><button type="button" class="link" id="recat">🔁 Kategorien neu erkennen</button>
@@ -608,7 +609,12 @@ function render() {
   const mv = $('#txMonth').value;
   $('#txMonth').innerHTML = '<option value="">Alle Monate</option>' + monthsHave.map(k => `<option value="${k}">${monthLabel(k)}</option>`).join('');
   $('#txMonth').value = monthsHave.includes(mv) ? mv : '';
-  const list = base.filter(t => !$('#txMonth').value || monthKey(t.date) === $('#txMonth').value).sort((a, b) => chrono(b, a));
+  const catsHave = [...new Set(base.map(t => t.cat))].sort((a, b) => a.localeCompare(b, 'de'));
+  const cv = $('#txCat').value;
+  $('#txCat').innerHTML = '<option value="">Alle Kategorien</option>' + catsHave.map(c => `<option>${esc(c)}</option>`).join('');
+  $('#txCat').value = catsHave.includes(cv) ? cv : '';
+  const list = base.filter(t => (!$('#txMonth').value || monthKey(t.date) === $('#txMonth').value) && (!$('#txCat').value || t.cat === $('#txCat').value))
+    .sort((a, b) => chrono(b, a));
   const mSum = {};
   for (const t of list) { const s = mSum[monthKey(t.date)] ||= { inc: 0, out: 0 }; t.kind === 'in' ? s.inc += t.amount : s.out += t.amount; }
   $('#txList').innerHTML = list.length ? list.map((t, i) => (i && monthKey(list[i - 1].date) === monthKey(t.date) ? '' : `
@@ -722,7 +728,7 @@ let ovMonth = null; // in der Übersicht ausgewählter Monat
 $('#monthCards').onclick = e => { const b = e.target.closest('[data-month]'); if (b) { ovMonth = b.dataset.month; render(); } };
 $('#monthDetail').onclick = e => {
   const b = e.target.closest('[data-goto-month]'); if (!b) return;
-  $('#txFilter').value = ''; render(); $('#txMonth').value = b.dataset.gotoMonth; render();
+  $('#txFilter').value = $('#txCat').value = ''; render(); $('#txMonth').value = b.dataset.gotoMonth; render();
   document.querySelector('nav [data-tab="tx"]').click(); scrollTo(0, 0);
 };
 
@@ -845,6 +851,7 @@ document.addEventListener('change', e => {
 
 $('#txFilter').onchange = render;
 $('#txMonth').onchange = render;
+$('#txCat').onchange = render;
 $('#ownNamesForm').onsubmit = e => {
   e.preventDefault();
   db.ownNames = e.target.names.value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
@@ -1463,7 +1470,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Neue App-Version: sw.js nie aus dem Cache laden; übernimmt ein neuer Service Worker, solange gesperrt, einmal neu laden
-const APP_VERSION = '2026-12-01 · 20';
+const APP_VERSION = '2026-12-01 · 21';
 $('#appVersion').textContent = $('#lockVersion').textContent = 'App-Version ' + APP_VERSION;
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update());
