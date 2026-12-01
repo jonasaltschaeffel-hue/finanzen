@@ -81,6 +81,9 @@
   .in { background:var(--pos); } .out { background:var(--neg); }
   .legend { display:flex; gap:16px; font-size:13px; color:var(--muted); }
   .legend i { display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:6px; }
+  .mcard { text-align:left; font:inherit; color:inherit; cursor:pointer; width:100%; }
+  .mcard .row { margin:6px 0 0; }
+  .mcard[aria-pressed="true"] { outline:2px solid var(--accent); }
   .row { display:flex; justify-content:space-between; gap:8px; align-items:center; margin:12px 0 6px; }
   .row h2 { margin:0; }
   .empty { color:var(--muted); font-size:14px; text-align:center; padding:20px 0; }
@@ -105,6 +108,10 @@
   .tag { display:inline-block; font-size:11px; font-weight:600; padding:2px 8px; border-radius:99px; margin-left:6px; background:color-mix(in srgb, #eab308 20%, transparent); color:#a16207; }
   .catrow { display:grid; grid-template-columns:38px 1fr auto; gap:12px; align-items:center; margin:14px 0; }
   .catrow .bar { margin-top:6px; }
+  summary.catrow { cursor:pointer; list-style:none; }
+  summary.catrow::-webkit-details-marker { display:none; }
+  details[open] > summary.catrow b:last-child::after { content:' ▴'; }
+  summary.catrow b:last-child::after { content:' ▾'; color:var(--muted); }
   .donutwrap { display:grid; grid-template-columns:220px 1fr; gap:28px; align-items:center; }
   .donut { width:200px; height:200px; border-radius:50%; position:relative; margin:auto; }
   .donut::after { content:""; position:absolute; inset:34px; border-radius:50%; background:var(--card); }
@@ -171,16 +178,12 @@
       <p class="label" style="margin-top:0">Liegt auf deinen Konten, zählt aber nicht zum Gesamtvermögen und nicht zu Einnahmen/Ausgaben.</p>
       <div id="sepList"></div>
     </div>
-    <div class="grid">
-      <div class="card stat"><div class="ico pos">↓</div><div><div class="label">Einnahmen diesen Monat</div><div class="big pos" id="sumIn"></div></div></div>
-      <div class="card stat"><div class="ico neg">↑</div><div><div class="label">Ausgaben diesen Monat</div><div class="big neg" id="sumOut"></div></div></div>
-      <div class="card stat"><div class="ico net">=</div><div><div class="label">Saldo diesen Monat</div><div class="big" id="sumNet"></div></div></div>
-    </div>
+    <div class="grid" id="monthCards"></div>
+    <div class="card" id="monthDetail"></div>
     <div class="card">
       <div class="row" style="margin-top:0"><h2>Finanzfluss – letzte 6 Monate</h2><div class="legend"><span><i class="in"></i>Einnahmen</span><span><i class="out"></i>Ausgaben</span></div></div>
       <div class="months" id="months"></div>
     </div>
-    <div class="card"><h2>Ausgaben nach Kategorie – dieser Monat</h2><div id="cats"></div></div>
     <div class="card">
       <h2>Daten &amp; Sicherheit</h2>
       <p class="label" style="margin-top:0" id="secText"></p>
@@ -264,6 +267,16 @@
       </div>
     </div>
     <div class="card">
+      <h2>Eigene Kategorien</h2>
+      <form id="catForm">
+        <label>Name<input name="name" required maxlength="40" placeholder="z. B. Haustier"></label>
+        <label>Symbol<input name="icon" maxlength="4" placeholder="🐶" style="width:70px"></label>
+        <label>Farbe<input name="color" type="color" value="#6366f1"></label>
+        <button class="primary">Anlegen</button>
+      </form>
+      <div id="ownCats"></div>
+    </div>
+    <div class="card">
       <div class="row" style="margin-top:0"><h2>Alle Buchungen</h2>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <select id="txMonth" aria-label="Monat"><option value="">Alle Monate</option></select>
@@ -297,6 +310,7 @@
 
   <section id="debts">
     <h1 class="title">Schulden</h1>
+    <div class="grid" id="debtSum"></div>
     <div class="card">
       <h2>Schulden eintragen</h2>
       <form id="debtForm">
@@ -311,6 +325,7 @@
 
   <section id="goals">
     <h1 class="title">Sparziele</h1>
+    <div class="grid" id="goalSum"></div>
     <div class="card">
       <h2>Sparziel anlegen</h2>
       <form id="goalForm">
@@ -407,9 +422,12 @@ function autoCat(note, kind) {
   if (kind === 'in') return /gehalt|lohn|bezüge|bezuege|besoldung/i.test(note) ? 'Gehalt' : 'Einnahmen';
   return RULES.find(([, re]) => re.test(note))?.[0] || 'Sonstiges';
 }
-const allCats = () => [...new Set([...Object.keys(CATS), ...db.tx.map(t => t.cat)])];
+// db.cats: selbst angelegte Kategorien { name, icon, color }
+const allCats = () => [...new Set([...Object.keys(CATS), ...(db.cats || []).map(c => c.name), ...db.tx.map(t => t.cat)])];
 function catStyle(cat) {
   if (CATS[cat]) return CATS[cat];
+  const own = (db?.cats || []).find(c => c.name === cat);
+  if (own) return [own.icon || cat.slice(0, 1).toUpperCase(), own.color];
   let h = 0; for (const ch of cat) h = (h * 31 + ch.charCodeAt(0)) % 360;
   return [cat.slice(0, 1).toUpperCase(), `hsl(${h} 60% 50%)`];
 }
@@ -448,16 +466,19 @@ function lastMonths(n) {
 }
 
 // Kategorien-Liste mit Balken (für Übersicht und Statistik)
-function catList(tx, months) {
+function catList(tx, months, kind = 'out') {
   const by = {}; let total = 0;
-  for (const t of tx) if (t.kind === 'out') { by[t.cat] = (by[t.cat] || 0) + t.amount; total += t.amount; }
+  for (const t of tx) if (t.kind === kind) { by[t.cat] = (by[t.cat] || 0) + t.amount; total += t.amount; }
   const rows = Object.entries(by).sort((a, b) => b[1] - a[1]);
-  return { total, rows, html: rows.map(([c, v]) => `
-    <div class="catrow">${avatar(c)}
+  // Klick auf eine Kategorie klappt ihre einzelnen Buchungen auf (neueste zuerst)
+  const items = c => tx.filter(t => t.kind === kind && t.cat === c).sort((a, b) => b.date.localeCompare(a.date)).map(t => `
+    <div class="row" style="margin:6px 0 6px 50px"><span><span class="label">${deDate(t.date)}</span> · ${esc(t.note || c)}</span><b class="${kind === 'in' ? 'pos' : 'neg'}">${eur(signed(t))}</b></div>`).join('');
+  return { total, rows, html: rows.map(([c, v]) => `<details>
+    <summary class="catrow">${avatar(c)}
       <div><b style="font-weight:600">${esc(c)}</b>
       <div class="bar"><div style="width:${v / rows[0][1] * 100}%;background:${catStyle(c)[1]}"></div></div>
       <div class="label" style="margin-top:4px;font-size:12px">${(v / total * 100).toFixed(0)} %${months > 1 ? ` · Ø ${eur(Math.round(v / months))} pro Monat` : ''}</div></div>
-      <b style="font-variant-numeric:tabular-nums">${eur(v)}</b></div>`).join('') };
+      <b style="font-variant-numeric:tabular-nums">${eur(v)}</b></summary>${items(c)}</details>`).join('') };
 }
 
 function render() {
@@ -485,7 +506,6 @@ function render() {
 
   // Übersicht
   const total = db.accounts.filter(a => !sep(a)).reduce((s, a) => s + val(a), 0);
-  const cur = monthFlow(own, curKey);
   $('#sumTotal').textContent = eur(total);
   const resTotal = db.accounts.filter(a => !sep(a)).reduce((s, a) => s + reservedOn(a.id), 0);
   const debtLeft = (db.debts || []).reduce((s, d) => s + debtRest(d), 0);
@@ -497,10 +517,27 @@ function render() {
   $('#sepCard').hidden = !sepAccs.length;
   $('#sepTotal').textContent = eur(sepAccs.reduce((s, a) => s + balance(a), 0));
   $('#sepList').innerHTML = sepAccs.map(a => `<div class="row"><span>${esc(label(a))}${holds(a.heldIn).includes(a) ? ` <span class="label">· liegt auf ${esc(label(byId[a.heldIn]))}</span>` : ''}</span><b>${eur(balance(a))}</b></div>`).join('');
-  $('#sumIn').textContent = eur(cur.inc);
-  $('#sumOut').textContent = eur(cur.out);
-  $('#sumNet').textContent = eur(cur.inc - cur.out);
-  $('#sumNet').className = 'big ' + (cur.inc - cur.out >= 0 ? 'pos' : 'neg');
+  // Letzte 3 Monate als Karten; Klick zeigt darunter die Details des Monats
+  const last3 = lastMonths(3).reverse().map(m => ({ ...m, ...monthFlow(own, m.key) }));
+  if (!last3.some(m => m.key === ovMonth)) ovMonth = curKey;
+  $('#monthCards').innerHTML = last3.map(m => `
+    <button class="card mcard" data-month="${m.key}" aria-pressed="${m.key === ovMonth}">
+      <div class="label">${monthLabel(m.key)}${m.key === curKey ? ' · laufend' : ''}</div>
+      <div class="row"><span>↓ Einnahmen</span><b class="pos">${eur(m.inc)}</b></div>
+      <div class="row"><span>↑ Ausgaben</span><b class="neg">${eur(m.out)}</b></div>
+      <div class="row"><b>= Saldo</b><b class="${m.inc - m.out >= 0 ? 'pos' : 'neg'}">${eur(m.inc - m.out)}</b></div>
+    </button>`).join('');
+  const mtx = own.filter(t => monthKey(t.date) === ovMonth);
+  const mIn = catList(mtx, 1, 'in'), mOut = catList(mtx, 1);
+  const biggest = [...mtx].sort((a, b) => b.amount - a.amount).slice(0, 5);
+  $('#monthDetail').innerHTML = `
+    <div class="row" style="margin-top:0"><h2 style="margin:0">${monthLabel(ovMonth)} im Detail</h2>
+      <button class="link" data-goto-month="${ovMonth}">Alle ${mtx.length} Buchungen ansehen →</button></div>
+    <h2 style="margin-top:18px">Einnahmen nach Kategorie</h2>${mIn.html || '<p class="empty">Keine Einnahmen in diesem Monat.</p>'}
+    <h2 style="margin-top:18px">Ausgaben nach Kategorie</h2>${mOut.html || '<p class="empty">Keine Ausgaben in diesem Monat.</p>'}
+    <h2 style="margin-top:18px">Größte Buchungen</h2>${biggest.length ? biggest.map(t => `
+      <div class="row"><div class="who">${avatar(t.cat)}<div style="min-width:0"><b>${esc(t.note || t.cat)}</b><small class="label" style="display:block">${deDate(t.date)} · ${esc(t.cat)}</small></div></div>
+      <b class="${t.kind === 'in' ? 'pos' : 'neg'}">${eur(signed(t))}</b></div>`).join('') : '<p class="empty">Keine Buchungen in diesem Monat.</p>'}`;
 
   const months = lastMonths(6).map(m => ({ ...m, ...monthFlow(own, m.key) }));
   const max = Math.max(1, ...months.flatMap(m => [m.inc, m.out]));
@@ -510,8 +547,6 @@ function render() {
       <span class="label">${m.label}</span>
     </div>`).join('');
 
-  const oc = catList(own.filter(t => monthKey(t.date) === curKey), 1);
-  $('#cats').innerHTML = oc.html || '<p class="empty">Noch keine Ausgaben in diesem Monat.</p>';
 
   // Konten: Karten für Hauptkonten/Ordner mit Unterkonten. Umhängen per Drag & Drop oder Auswahl "Unterkonto von …".
   const tops = db.accounts.filter(top);
@@ -554,6 +589,9 @@ function render() {
   $('#txFilter').value = accName[f] ? f : '';
   if (document.activeElement !== $('#ownNamesForm').names) $('#ownNamesForm').names.value = (db.ownNames || []).join(', ');
   const cats = allCats();
+  $('#ownCats').innerHTML = (db.cats || []).map(c => `<div class="row"><div class="who">${avatar(c.name)}<b>${esc(c.name)}</b></div>
+    <button class="link del" data-del-cat="${esc(c.name)}" aria-label="Kategorie ${esc(c.name)} löschen">✕</button></div>`).join('')
+    || '<p class="label" style="margin-bottom:0">Noch keine eigenen Kategorien. Sie stehen danach bei jeder Buchung in der Auswahl.</p>';
   $('#catList').innerHTML = cats.map(c => `<option>${esc(c)}</option>`).join('');
 
   // Buchungen
@@ -611,6 +649,25 @@ function render() {
     <tr><td><div class="who">${avatar(x.cat)}<div><b>${esc(x.name)}</b><small>${x.n}× · ${esc(x.cat)}</small></div></div></td>
     <td class="num neg">${eur(-x.sum)}</td></tr>`).join('') + '</tbody></table>' : '<p class="empty">Keine Daten im gewählten Zeitraum.</p>';
 
+  // Kurzübersicht oben auf den Seiten Schulden und Sparziele
+  const stat = (ico, cls, lbl, val, sub) => `<div class="card stat"><div class="ico ${cls}">${ico}</div><div><div class="label">${lbl}</div>
+    <div class="big ${cls === 'net' ? '' : cls}">${val}</div>${sub ? `<div class="label" style="font-size:12px">${sub}</div>` : ''}</div></div>`;
+  const debts = db.debts || [], open = debts.filter(d => debtRest(d) > 0);
+  const dSum = debts.reduce((s, d) => s + d.amount, 0), dRest = debts.reduce((s, d) => s + debtRest(d), 0);
+  const dRate = open.reduce((s, d) => s + (d.rate || 0), 0);
+  const dMonths = Math.max(0, ...open.map(d => d.rate ? Math.ceil(debtRest(d) / d.rate) : 0));
+  const freeBy = new Date(now.getFullYear(), now.getMonth() + dMonths, 1).toLocaleString('de-DE', { month: 'long', year: 'numeric' });
+  $('#debtSum').hidden = !debts.length;
+  $('#debtSum').innerHTML = debts.length ? stat('💳', 'neg', 'Noch offen', eur(dRest), `${open.length} von ${debts.length} Schulden offen`)
+    + stat('✓', 'pos', 'Schon abbezahlt', eur(dSum - dRest), `${dSum ? ((dSum - dRest) / dSum * 100).toFixed(0) : 0} % von ${eur(dSum)}`)
+    + stat('📅', 'net', 'Raten pro Monat', dRate ? eur(dRate) : '–', !open.length ? 'Schuldenfrei 🎉' : dMonths && open.every(d => d.rate) ? `schuldenfrei ca. ${freeBy}` : 'nicht für alle Schulden ist eine Rate eingetragen') : '';
+  const gSaved = db.goals.reduce((s, g) => s + g.saved, 0), gTarget = db.goals.reduce((s, g) => s + g.target, 0);
+  const gOpen = db.goals.filter(g => g.saved < g.target), next = gOpen.filter(g => g.due).sort((a, b) => a.due.localeCompare(b.due))[0];
+  $('#goalSum').hidden = !db.goals.length;
+  $('#goalSum').innerHTML = db.goals.length ? stat('🎯', 'pos', 'Gespart gesamt', eur(gSaved), `${gTarget ? (gSaved / gTarget * 100).toFixed(0) : 0} % von ${eur(gTarget)}`)
+    + stat('…', 'neg', 'Noch zu sparen', eur(gOpen.reduce((s, g) => s + g.target - g.saved, 0)), `${db.goals.length - gOpen.length} von ${db.goals.length} Zielen erreicht`)
+    + stat('📅', 'net', 'Nächstes Ziel', next ? esc(next.name) : '–', next ? `bis ${deDate(next.due)} · fehlen ${eur(next.target - next.saved)}` : 'kein offenes Ziel mit Datum') : '';
+
   // Schulden
   const accOptsFree = real.filter(a => !sep(a)).map(a => `<option value="${a.id}">${esc(label(a))} (frei ${eur(free(a))})</option>`).join('');
   $('#debtList').innerHTML = (db.debts || []).length ? db.debts.map(d => {
@@ -661,6 +718,13 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
   b.setAttribute('aria-current', 'page');
   document.querySelectorAll('section').forEach(s => s.classList.toggle('active', s.id === b.dataset.tab));
 });
+let ovMonth = null; // in der Übersicht ausgewählter Monat
+$('#monthCards').onclick = e => { const b = e.target.closest('[data-month]'); if (b) { ovMonth = b.dataset.month; render(); } };
+$('#monthDetail').onclick = e => {
+  const b = e.target.closest('[data-goto-month]'); if (!b) return;
+  $('#txFilter').value = ''; render(); $('#txMonth').value = b.dataset.gotoMonth; render();
+  document.querySelector('nav [data-tab="tx"]').click(); scrollTo(0, 0);
+};
 
 function readAmount(form, field) {
   const c = toCents(form[field].value);
@@ -705,6 +769,18 @@ $('#txForm').onsubmit = e => {
   f.amount.value = ''; f.note.value = ''; f.cat.value = ''; save();
 };
 
+$('#catForm').onsubmit = e => {
+  e.preventDefault(); const f = e.target, name = f.name.value.trim();
+  if (!name) return;
+  if (allCats().some(c => c.toLowerCase() === name.toLowerCase())) return alert(`Die Kategorie „${name}“ gibt es schon.`);
+  (db.cats ||= []).push({ name, icon: f.icon.value.trim(), color: f.color.value }); f.reset(); save();
+};
+$('#ownCats').onclick = e => {
+  const b = e.target.closest('[data-del-cat]'); if (!b) return;
+  const n = db.tx.filter(t => t.cat === b.dataset.delCat).length;
+  if (!confirm(`Kategorie „${b.dataset.delCat}“ löschen?` + (n ? ` ${n} Buchungen behalten den Namen, nur Symbol und Farbe gehen verloren.` : ''))) return;
+  db.cats = db.cats.filter(c => c.name !== b.dataset.delCat); save();
+};
 $('#goalForm').onsubmit = e => {
   e.preventDefault(); const f = e.target; const target = readAmount(f, 'target'); if (target === null) return;
   if (target <= 0) return alert('Zielbetrag muss größer als 0 sein.');
@@ -1387,7 +1463,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Neue App-Version: sw.js nie aus dem Cache laden; übernimmt ein neuer Service Worker, solange gesperrt, einmal neu laden
-const APP_VERSION = '2026-12-01 · 18';
+const APP_VERSION = '2026-12-01 · 20';
 $('#appVersion').textContent = $('#lockVersion').textContent = 'App-Version ' + APP_VERSION;
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update());
