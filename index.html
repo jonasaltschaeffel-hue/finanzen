@@ -1119,13 +1119,13 @@ $('#csvMapForm').onsubmit = e => {
 // Duplikate werden gezählt statt nur erkannt: Liegt eine Buchung schon 1× vor und steht 2× in der Datei
 // (z. B. zwei gleiche Einkäufe am selben Tag), kommt genau die zweite dazu. Erneuter Import derselben Datei fügt nichts hinzu.
 function addRows(account, rows) {
-  // Gleiche Buchung = selbes Konto, selbes Datum, selber Betrag (Text egal, z. B. von Hand erfasst oder aus CSV).
-  // Gezählt: zwei gleiche Beträge am selben Tag im Import überspringen nur so viele, wie schon vorhanden sind.
+  // Gleiche Buchung = selbes Konto, Datum, Betrag UND Text.
+  // Gezählt: zwei gleiche Buchungen am selben Tag im Import überspringen nur so viele, wie schon vorhanden sind.
   const have = new Map();
-  for (const t of db.tx) if (t.account === account) { const k = `${t.date}|${signed(t)}`; have.set(k, (have.get(k) || 0) + 1); }
+  for (const t of db.tx) if (t.account === account) { const k = `${t.date}|${signed(t)}|${t.note}`; have.set(k, (have.get(k) || 0) + 1); }
   let added = 0, dup = 0;
   for (const { date, amount, note } of rows) {
-    const key = `${date}|${amount}`;
+    const key = `${date}|${amount}|${note}`;
     if (have.get(key) > 0) { have.set(key, have.get(key) - 1); dup++; continue; }
     const kind = amount > 0 ? 'in' : 'out';
     const club = (db.clubRules || {})[payeeOf(note)];
@@ -1584,7 +1584,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Neue App-Version: sw.js nie aus dem Cache laden; übernimmt ein neuer Service Worker, solange gesperrt, einmal neu laden
-const APP_VERSION = '2026-12-07 · 27';
+const APP_VERSION = '2026-12-07 · 28';
 $('#appVersion').textContent = $('#lockVersion').textContent = 'App-Version ' + APP_VERSION;
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update());
