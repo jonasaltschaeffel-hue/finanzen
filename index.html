@@ -263,7 +263,7 @@
       <p class="label" id="csvInfo"></p>
     </div>
     <div class="card">
-      <h2>PDF-Kontoauszug importieren</h2>
+      <h2>PDF-Kontoauszug oder Umsätze importieren</h2>
       <form id="pdfForm">
         <label>In Konto<select name="account" id="pdfAcc"></select></label>
         <label>PDF-Datei<input type="file" name="file" accept=".pdf,application/pdf"></label>
@@ -1143,7 +1143,8 @@ const pad = n => String(n).padStart(2, '0');
 
 // Betrag aus einem Text-Stück: "-1.234,56", "45,90 S", "2.500,00 H", "€12.50", "12,50 €" -> { cents, sign } (sign 0 = unbekannt)
 function parseAmountToken(s) {
-  let t = s.replace(/\s/g, ''); const hadEuro = /€|EUR/.test(t); t = t.replace(/€|EUR/g, '');
+  // Apps nutzen oft das typografische Minus (−) statt "-"
+  let t = s.replace(/\s/g, '').replace(/[−–]/g, '-'); const hadEuro = /€|EUR/.test(t); t = t.replace(/€|EUR/g, '');
   let sign = 0;
   if (/^[+-]/.test(t)) { sign = t[0] === '-' ? -1 : 1; t = t.slice(1); }
   if (/\d[SH+-]$/.test(t)) { const c = t.slice(-1); sign = c === 'S' || c === '-' ? -1 : 1; t = t.slice(0, -1); }
@@ -1206,11 +1207,18 @@ function parseStatement(lines) {
     let rest = tok.slice(d.len);
     while (rest.length && parseDateTokens([rest[0].s], year)) rest = rest.slice(1); // Valutadatum
     const amounts = [], text = [];
-    rest.forEach((t, j) => {
-      const a = parseAmountToken(t.s + (/^[SH]$/.test(rest[j + 1]?.s) ? rest[j + 1].s : ''));
-      if (a) { if (rest[j - 1]?.s === '-') a.sign = -1; amounts.push({ ...a, x: t.x }); }
-      else if (!/^([SH+-]|€|EUR)$/.test(t.s)) text.push(t.s);
+    const take = r => r.forEach((t, j) => {
+      const a = parseAmountToken(t.s + (/^[SH]$/.test(r[j + 1]?.s) ? r[j + 1].s : ''));
+      if (a) { if (/^[-−]$/.test(r[j - 1]?.s)) a.sign = -1; amounts.push({ ...a, x: t.x }); }
+      else if (!/^([SH+\-−]|€|EUR)$/.test(t.s)) text.push(t.s);
     });
+    take(rest);
+    // Banking-Apps (z. B. Raiba/VR): Datum allein in einer Zeile, Empfänger und Betrag in den Zeilen darunter
+    for (let j = i + 1; !amounts.length && j < Math.min(i + 6, lines.length); j++) {
+      const w = lines[j].tok.map(t => t.s);
+      if (parseDateTokens(w, year) || SKIP.test(w.join(' '))) break;
+      take(lines[j].tok); if (amounts.length) i = j;
+    }
     if (!amounts.length) continue;
     // Folgezeilen ohne Datum gehören zur Beschreibung
     for (let j = i + 1; j < Math.min(i + 3, lines.length); j++) {
@@ -1228,9 +1236,13 @@ function parseStatement(lines) {
       }
     }
     if (!pick) pick = amounts.find(a => a.sign) || amounts[0];
-    if (!pick.sign) { pick = { ...pick, sign: -1 }; sure = false; }
-    out.push({ date: d.iso, amount: pick.cents * pick.sign, note, sure });
+    const noSign = !pick.sign;
+    if (noSign) { pick = { ...pick, sign: -1 }; sure = false; }
+    out.push({ date: d.iso, amount: pick.cents * pick.sign, note, sure, noSign });
   }
+  // App-Exporte: Ausgaben mit Minus, Einnahmen ohne Vorzeichen -> gibt es Minus-Beträge, sind die übrigen Einnahmen
+  const hasMinus = out.some(r => !r.noSign && r.amount < 0);
+  for (const r of out) { if (r.noSign && hasMinus) { r.amount = -r.amount; r.sure = true; } delete r.noSign; }
   return out;
 }
 
@@ -1488,7 +1500,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Neue App-Version: sw.js nie aus dem Cache laden; übernimmt ein neuer Service Worker, solange gesperrt, einmal neu laden
-const APP_VERSION = '2026-12-01 · 23';
+const APP_VERSION = '2026-12-07 · 24';
 $('#appVersion').textContent = $('#lockVersion').textContent = 'App-Version ' + APP_VERSION;
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update());
