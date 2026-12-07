@@ -1212,7 +1212,64 @@ async function pdfLines(file) {
   return lines;
 }
 
+// Umsatz-PDF der Volks- und Raiffeisenbanken (VR-/Raiba-App): jede Buchung beginnt mit
+// "Empfänger … ±1,23 EUR" (Betrag rechts), darunter IBAN/Händler mit "Valuta TT.MM.JJJJ - TT.MM.JJJJ",
+// Kartenzahlungen: Kopf "Basislastschrift", Händler "EDEKA Stock DEU Ort EUR", Kaufdatum "Umsatz vom TT.MM.JJJJ".
+function parseVR(lines) {
+  const words = l => l.tok.map(t => t.s);
+  if (!lines.some(l => words(l).includes('Valuta'))) return null;
+  const amountAt = l => { // Betrag mit Vorzeichen rechts, direkt gefolgt von "EUR"
+    for (let j = 0; j < l.tok.length - 1; j++) {
+      const a = l.tok[j].x > 380 && l.tok[j + 1].s === 'EUR' && parseAmountToken(l.tok[j].s);
+      if (a && a.sign) return { cents: a.cents * a.sign, j };
+    }
+    return null;
+  };
+  const isDate = s => /^\d{2}\.\d{2}\.\d{4}$/.test(s), iso = s => s.split('.').reverse().join('-');
+  const FOOTER = /^Seite \d+ von \d+$|^Wir machen den Weg frei/;
+  const GENERIC = /^(Basislastschrift|Lastschrift|Gutschrift|Kartenzahlung|Kartenumsatz)$/i;
+  // Ländercodes (ISO 3166 alpha-3) hinter dem Händlernamen; sonst zählt z. B. "BAR" in "BLUE BAR" als Code
+  const COUNTRY = /^(DEU|AUT|CHE|ITA|ESP|FRA|NLD|BEL|LUX|GBR|IRL|PRT|GRC|DNK|SWE|NOR|FIN|ISL|POL|CZE|SVK|SVN|HUN|HRV|ROU|BGR|TUR|USA|CAN|AUS|JPN|CHN|ARE|THA|MLT|CYP|EST|LVA|LTU|MCO|LIE|AND)$/;
+  const blocks = []; let cur = null;
+  for (const l of lines) {
+    const text = words(l).join(' ');
+    if (FOOTER.test(text)) continue;
+    if (/saldo\)/i.test(text)) { cur = null; continue; } // (Endsaldo) / (Startsaldo)
+    const a = amountAt(l);
+    if (a) blocks.push(cur = { cents: a.cents, head: words(l).slice(0, a.j), rest: [] });
+    else if (cur) cur.rest.push(words(l));
+  }
+  if (!blocks.length) return null;
+  return blocks.map(b => {
+    const all = b.rest.flat();
+    const after = w => { const k = all.indexOf(w); return k >= 0 && isDate(all[k + 1]) ? all[k + 1] : null; };
+    const umsatz = all.findIndex((w, k) => w === 'Umsatz' && all[k + 1] === 'vom' && isDate(all[k + 2]));
+    const date = (umsatz >= 0 ? all[umsatz + 2] : null) || after('Valuta') || all.find(isDate);
+    let payee = b.head.join(' '), purpose = '';
+    // Kartenzahlung: Händler steht vor dem Ländercode (DEU, ESP …) in einer der Folgezeilen
+    // (bevorzugt die Zeile "Händler DEU Ort EUR"; nicht "Auftraggeber: DEU, …")
+    const shopIn = w => {
+      const at = re => w.findIndex((s, k) => k > 0 && re.test(s) && w[k + 1]);
+      let k = at(COUNTRY); if (k < 1) k = w.findLastIndex((s, k) => k > 0 && /^[A-Z]{3}$/.test(s) && w[k + 1]);
+      return k > 0 ? w.slice(0, k) : [];
+    };
+    const shop = GENERIC.test(payee) && (b.rest.filter(w => w.includes('EUR')).map(shopIn).find(w => w.length)
+      || b.rest.map(shopIn).find(w => w.length));
+    if (shop) payee = shop.join(' ');
+    else {
+      // Verwendungszweck: erste Folgezeile mit Inhalt, ohne IBAN, Datum, Valuta und Technik-Kürzel
+      for (const w of b.rest) {
+        const t = w.join(' ').split(/\s(?:SecureGo|IBAN:|BIC:|EREF:|MREF:|CRED:)/)[0].split(' ')
+          .filter(s => !/^[A-Z]{2}\d{2}[A-Z0-9]{8,}$/.test(s) && !isDate(s) && !/^(Valuta|-)$/.test(s)).join(' ');
+        if (t) { purpose = t.length > 60 ? t.slice(0, 59) + '…' : t; break; }
+      }
+    }
+    return { date: date ? iso(date) : today(), amount: b.cents, note: purpose ? `${payee} · ${purpose}` : payee, sure: !!date };
+  });
+}
+
 function parseStatement(lines) {
+  const vr = parseVR(lines); if (vr) return vr;
   const years = lines.flatMap(l => l.tok.map(t => t.s.match(/20\d{2}/)?.[0]).filter(Boolean));
   const year = years.sort((a, b) => years.filter(v => v === b).length - years.filter(v => v === a).length)[0] || new Date().getFullYear();
   const SKIP = /kontostand|saldo|übertrag|uebertrag|opening balance|closing balance|summe|total/i;
@@ -1525,7 +1582,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Neue App-Version: sw.js nie aus dem Cache laden; übernimmt ein neuer Service Worker, solange gesperrt, einmal neu laden
-const APP_VERSION = '2026-12-07 · 25';
+const APP_VERSION = '2026-12-07 · 26';
 $('#appVersion').textContent = $('#lockVersion').textContent = 'App-Version ' + APP_VERSION;
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update());
