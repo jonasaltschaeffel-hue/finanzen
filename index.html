@@ -124,6 +124,7 @@
   #lock .card { width:100%; max-width:380px; margin:0; }
   #lock form { flex-direction:column; align-items:stretch; }
   #lock .err { color:var(--neg); font-size:13px; min-height:18px; margin:0; }
+  .txtools { float:right; }
   tr.unsure td { background:color-mix(in srgb, #eab308 10%, transparent); }
   @media (max-width: 760px) {
     body { display:block; padding-bottom:calc(92px + env(safe-area-inset-bottom)); }
@@ -142,6 +143,30 @@
     #monthCards .row { flex-direction:column; align-items:flex-start; gap:0; margin-top:8px; }
     #monthCards .row b { font-size:13px; }
     .who b { max-width:150px; }
+    /* Formulare: Felder gleichmäßig, zwei pro Zeile, Button volle Breite */
+    main form label:not(.chk):not(.link) { flex:1 1 130px; }
+    main form label input:not([type=checkbox]):not([type=file]), main form label select { width:100%; }
+    main form > button.primary { flex:1 1 100%; }
+  }
+  /* Buchungsliste: bis 1000px (Handy, Tablet, schmales PC-Fenster neben dem Menü) */
+  @media (max-width: 1000px) {
+    .txtable td:nth-child(2) { display:none; }
+    .txhead { flex-direction:column; align-items:stretch; }
+    .txfilters select { flex:1 1 140px; }
+    .txtools { float:none; display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:6px; }
+    /* Buchungsliste als Karten-Zeilen: links Empfänger, rechts Betrag, Datum, Knöpfe */
+    .txtable, .txtable tbody { display:block; }
+    .txtable thead { display:none; }
+    .txtable tr:not(.mhead) { display:grid; grid-template-columns:minmax(0, 1fr) auto; grid-template-areas:"who amt" "who date" "who act"; column-gap:10px; border-bottom:1px solid var(--line); padding:10px 2px; }
+    .txtable tr.mhead { display:block; }
+    .txtable tr:not(.mhead) td { border:none; padding:0; }
+    .txtable tr:not(.mhead) td:nth-child(1) { grid-area:who; }
+    .txtable tr:not(.mhead) td:nth-child(3) { grid-area:date; text-align:right; font-size:12px; }
+    .txtable tr:not(.mhead) td:nth-child(4) { grid-area:amt; }
+    .txtable tr:not(.mhead) td:nth-child(5) { grid-area:act; text-align:right; }
+    .txtable td:nth-child(5) .link { font-size:16px; padding:8px 10px; }
+    .txtable .who b { max-width:none; }
+    .txtable tr td[colspan] { display:block; }
   }
 </style>
 </head>
@@ -275,20 +300,20 @@
       </div>
     </div>
     <div class="card">
-      <div class="row" style="margin-top:0"><h2>Alle Buchungen</h2>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <div class="row txhead" style="margin-top:0"><h2>Alle Buchungen</h2>
+        <div class="txfilters" style="display:flex;gap:8px;flex-wrap:wrap">
           <select id="txMonth" aria-label="Monat"><option value="">Alle Monate</option></select>
           <select id="txCat" aria-label="Kategorie"><option value="">Alle Kategorien</option></select>
           <select id="txFilter" aria-label="Konto"><option value="">Alle Konten</option></select></div></div>
       <p class="label" style="margin-top:0">Kategorie ändern: Die App merkt sich das für alle Buchungen mit diesem Empfänger.
-        <span style="float:right"><button type="button" class="link" id="recat">🔁 Kategorien neu erkennen</button>
+        <span class="txtools"><button type="button" class="link" id="recat">🔁 Kategorien neu erkennen</button>
         <button type="button" class="link del" id="delAllTx">🗑 Alle Buchungen löschen</button></span></p>
       <form id="ownNamesForm" style="margin-bottom:12px">
         <label style="flex:1">Dein Name – Überweisungen an/von dir selbst zählen als Umbuchung (mehrere mit Komma)
           <input name="names" autocomplete="off" placeholder="z. B. Max Mustermann"></label>
         <button class="primary">Speichern</button>
       </form>
-      <table><thead><tr><th>Empfänger &amp; Kategorie</th><th class="hide-sm">Konto</th><th>Datum</th><th class="num">Betrag / Stand</th><th></th></tr></thead><tbody id="txList"></tbody></table>
+      <table class="txtable"><thead><tr><th>Empfänger &amp; Kategorie</th><th class="hide-sm">Konto</th><th>Datum</th><th class="num">Betrag / Stand</th><th></th></tr></thead><tbody id="txList"></tbody></table>
     </div>
     <details class="card">
       <summary class="label" style="cursor:pointer">⚙ Eigene Kategorien verwalten</summary>
@@ -1500,7 +1525,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Neue App-Version: sw.js nie aus dem Cache laden; übernimmt ein neuer Service Worker, solange gesperrt, einmal neu laden
-const APP_VERSION = '2026-12-07 · 24';
+const APP_VERSION = '2026-12-07 · 25';
 $('#appVersion').textContent = $('#lockVersion').textContent = 'App-Version ' + APP_VERSION;
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update());
