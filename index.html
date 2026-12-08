@@ -90,6 +90,8 @@
   .empty { color:var(--muted); font-size:14px; text-align:center; padding:20px 0; }
   .accs { display:grid; grid-template-columns:repeat(auto-fill, minmax(220px,1fr)); gap:18px; }
   .accs .card { margin:0; }
+  .accnums { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px; margin:14px 0 4px; }
+  .accnums > div + div .big { color:var(--muted); }
   .acc-ctl { display:flex; gap:8px; align-items:center; margin-top:12px; }
   [draggable="true"] { cursor:grab; }
   .dropzone { grid-column:1/-1; display:none; border:2px dashed var(--line); border-radius:14px; padding:14px; text-align:center; color:var(--muted); font-size:13px; }
@@ -101,8 +103,14 @@
   .subs { margin-top:12px; border-top:1px solid var(--line); padding-top:4px; font-size:14px; }
   .sub { border-bottom:1px dashed var(--line); padding-bottom:8px; }
   .sub .acc-ctl { margin-top:4px; }
-  .goal form label { flex-basis:100%; }
-  .goal form input, .goal form select { width:100%; padding:5px 8px; font-size:12px; }
+  .goal form label:not(.chk) { flex-basis:100%; }
+  .goal form select { width:100%; padding:5px 8px; font-size:12px; }
+  .amts { display:flex; flex-wrap:wrap; gap:6px; flex-basis:100%; }
+  button.amt { border:none; background:color-mix(in srgb, var(--accent) 12%, transparent); color:var(--accent); font:inherit; font-size:14px; font-weight:600; padding:9px 14px; border-radius:99px; cursor:pointer; }
+  button.amt:hover { background:var(--accent); color:var(--on-accent); }
+  form:has(input[name=out]:checked) button.amt { background:color-mix(in srgb, var(--neg) 12%, transparent); color:var(--neg); }
+  form:has(input[name=out]:checked) button.amt::before { content:'− '; }
+  form:has(input[name=out]:checked) .togoal { display:none; }
   .tag.club { background:color-mix(in srgb, #0d9488 18%, transparent); color:#0f766e; }
   .clubbtn { opacity:.35; filter:grayscale(1); } .clubbtn.on { opacity:1; filter:none; }
   .chip small { opacity:.85; font-size:11px; }
@@ -145,7 +153,13 @@
     .who b { max-width:150px; }
     /* Formulare: Felder gleichmäßig, zwei pro Zeile, Button volle Breite */
     main form label:not(.chk):not(.link) { flex:1 1 130px; }
-    main form label input:not([type=checkbox]):not([type=file]), main form label select { width:100%; }
+    main form label input:not([type=checkbox]), main form label select { width:100%; }
+    /* iPhone: unter 16px zoomt Safari beim Antippen in die Seite; Datum/Datei bekommen sonst eigene Mindestbreite */
+    input, select { font-size:16px; max-width:100%; }
+    select.cat, .acc-ctl select, .goal form select { font-size:16px; }
+    input[type=date] { -webkit-appearance:none; appearance:none; min-height:44px; display:block; }
+    input[type=file] { font-size:14px; }
+    main { overflow-wrap:anywhere; }
     main form > button.primary { flex:1 1 100%; }
   }
   /* Buchungsliste: bis 1000px (Handy, Tablet, schmales PC-Fenster neben dem Menü) */
@@ -479,6 +493,7 @@ function toCents(str) {
 const reservedOn = id => db.goals.reduce((s, g) => s + ((g.parts || {})[id] || 0), 0);
 const freeOf = id => { const a = db.accounts.find(x => x.id === id); if (!a) return 0;
   return balance(a) - db.accounts.filter(h => h.separate && h.heldIn === id).reduce((s, h) => s + balance(h), 0) - reservedOn(id); };
+const GOAL_STEPS = [1000, 2500, 5000, 10000, 25000]; // Sparziel-Knöpfe in Cent: 10, 25, 50, 100, 250 €
 const debtRest = d => d.amount - (d.payments || []).reduce((s, p) => s + p.amount, 0);
 const signed = t => t.kind === 'in' ? t.amount : -t.amount;
 // Vereinskasse (separates Konto): eigene Buchungen + auf anderen Konten als „Verein“ markierte Buchungen (t.club)
@@ -528,7 +543,6 @@ function render() {
   const holds = id => db.accounts.filter(s => sep(s) && s.heldIn === id && byId[id] && !sep(byId[id]));
   const held = id => holds(id).reduce((s, h) => s + balance(h), 0);
   const val = a => sep(a) ? balance(a) : balance(a) - held(a.id);
-  const groupBal = a => val(a) + kids(a.id).filter(k => sep(k) === sep(a)).reduce((s, k) => s + val(k), 0);
   const free = a => sep(a) ? balance(a) : val(a) - reservedOn(a.id);
   const groupFree = a => free(a) + kids(a.id).filter(k => sep(k) === sep(a)).reduce((s, k) => s + free(k), 0);
   const ordered = db.accounts.filter(top).flatMap(a => [a, ...kids(a.id)]);
@@ -593,8 +607,15 @@ function render() {
 
   // Konten: Karten für Hauptkonten/Ordner mit Unterkonten. Umhängen per Drag & Drop oder Auswahl "Unterkonto von …".
   const tops = db.accounts.filter(top);
-  const heldNote = a => (held(a.id) ? `<div class="label" style="font-size:12px">Bank: ${eur(balance(a))} · davon nicht deins: ${holds(a.id).map(h => `${esc(h.name)} ${eur(balance(h))}`).join(', ')}</div>` : '')
-    + (reservedOn(a.id) ? `<div class="label" style="font-size:12px">🎯 für Sparziele zurückgelegt (nicht verfügbar): ${eur(reservedOn(a.id))} · auf dem Konto gesamt: ${eur(val(a))}</div>` : '');
+  // Warum "frei" kleiner ist als der echte Kontostand: fremdes Geld (Verein) und Sparziel-Rücklagen
+  const diffNote = (hd, res) => (hd.length ? `<div class="label" style="font-size:12px">davon nicht deins: ${hd.map(h => `${esc(h.name)} ${eur(balance(h))}`).join(', ')}</div>` : '')
+    + (res ? `<div class="label" style="font-size:12px">🎯 davon für Sparziele zurückgelegt: ${eur(res)}</div>` : '');
+  const heldNote = a => diffNote(holds(a.id), reservedOn(a.id));
+  // Zwei Zahlen nebeneinander: frei verfügbar (groß) und was wirklich auf dem Konto ist
+  const nums = (fr, bank) => `<div class="accnums">
+      <div><div class="label">Frei verfügbar</div><div class="big ${fr < 0 ? 'neg' : ''}">${eur(fr)}</div></div>
+      <div><div class="label">Auf dem Konto</div><div class="big ${bank < 0 ? 'neg' : ''}">${eur(bank)}</div></div></div>`;
+  const subVal = k => `<b>${eur(free(k))}</b>${free(k) !== balance(k) ? `<small class="label" style="display:block;text-align:right;font-size:11px">auf dem Konto ${eur(balance(k))}</small>` : ''}`;
   const ctl = a => `<div class="acc-ctl">
       <select data-acc-parent="${a.id}" aria-label="Oberkonto" ${kids(a.id).length ? 'disabled title="Hat selbst Unterkonten"' : ''}>
         <option value="">Eigenständig</option>${tops.filter(p => p.id !== a.id).map(p => `<option value="${p.id}" ${a.parent === p.id ? 'selected' : ''}>in ${esc(p.name)}</option>`).join('')}</select>
@@ -603,21 +624,18 @@ function render() {
     ${sep(a) && !a.group ? `<div class="acc-ctl"><select data-acc-held="${a.id}" aria-label="Geld liegt auf">
         <option value="">Geld liegt auf: – (nirgends abziehen)</option>${real.filter(p => !sep(p)).map(p => `<option value="${p.id}" ${a.heldIn === p.id ? 'selected' : ''}>Geld liegt auf ${esc(label(p))} → dort abziehen</option>`).join('')}</select></div>` : ''}`;
   const drag = a => kids(a.id).length ? '' : `draggable="true" data-drag="${a.id}"`;
-  const groupNote = (a, ks) => {
-    const mine = [a, ...ks].filter(k => !k.group && sep(k) === sep(a));
-    const bank = mine.reduce((s, k) => s + balance(k), 0), hd = mine.flatMap(k => holds(k.id)), res = mine.reduce((s, k) => s + reservedOn(k.id), 0);
-    return (hd.length ? `<div class="label" style="font-size:12px">Bank gesamt: ${eur(bank)} · davon nicht deins: ${hd.map(h => `${esc(h.name)} ${eur(balance(h))}`).join(', ')}</div>` : '')
-      + (res ? `<div class="label" style="font-size:12px">🎯 für Sparziele zurückgelegt (nicht verfügbar): ${eur(res)} · gesamt: ${eur(groupBal(a))}</div>` : '');
-  };
+  const mineOf = (a, ks) => [a, ...ks].filter(k => !k.group && sep(k) === sep(a));
+  const groupNote = (a, ks) => { const mine = mineOf(a, ks); return diffNote(mine.flatMap(k => holds(k.id)), mine.reduce((s, k) => s + reservedOn(k.id), 0)); };
   $('#accList').innerHTML = (tops.length ? `<div class="dropzone" data-drop="">Hierher ziehen = eigenständiges Konto</div>` : '') + (tops.length ? tops.map(a => {
     const ks = kids(a.id), n = db.tx.filter(t => t.account === a.id).length, bal = groupFree(a);
+    const bank = mineOf(a, ks).reduce((s, k) => s + balance(k), 0);
     return `<div class="card" data-drop="${a.id}" ${drag(a)}><div class="who"><div class="avatar" style="background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent)">${a.group ? '📁' : '🏦'}</div>
         <b>${esc(a.name)}</b>${sep(a) ? '<span class="tag">separat</span>' : ''}</div>
-      <div class="big ${bal < 0 ? 'neg' : ''}" style="margin-top:14px">${eur(bal)}</div>
+      ${nums(bal, bank)}
       <div class="label">${ks.length ? `Summe aus ${a.group ? '' : 'Hauptkonto und '}${ks.length} ${ks.length > 1 ? 'Unterkonten' : 'Unterkonto'}` : a.group ? 'Leerer Ordner – Konten hierher ziehen' : `${n} Buchungen`}</div>
       ${ks.length ? groupNote(a, ks) : ''}
-      ${ks.length ? `<div class="subs">${a.group ? '' : `<div class="row"><span>Hauptkonto</span><b>${eur(free(a))}</b></div>`}` + ks.map(k => `
-        <div class="sub" ${drag(k)}><div class="row"><span>↳ ${esc(k.name)}${sep(k) && !sep(a) ? ' <span class="tag">separat</span>' : ''}</span><b>${eur(free(k))}</b></div>${heldNote(k)}${ctl(k)}</div>`).join('') + '</div>' : heldNote(a)}
+      ${ks.length ? `<div class="subs">${a.group ? '' : `<div class="row"><span>Hauptkonto</span><span>${subVal(a)}</span></div>`}` + ks.map(k => `
+        <div class="sub" ${drag(k)}><div class="row"><span>↳ ${esc(k.name)}${sep(k) && !sep(a) ? ' <span class="tag">separat</span>' : ''}</span><span>${subVal(k)}</span></div>${heldNote(k)}${ctl(k)}</div>`).join('') + '</div>' : heldNote(a)}
       ${ctl(a)}</div>`;
   }).join('') : '<div class="card empty">Noch keine Konten – leg oben dein erstes Konto an.</div>');
   const pv = $('#accParent').value;
@@ -753,9 +771,10 @@ function render() {
       <div class="bar" style="margin:10px 0 6px"><div style="width:${pct}%"></div></div>
       <div class="label">${pct.toFixed(0)} %${hint ? ' · ' + hint : ''}</div>
       ${Object.keys(g.parts || {}).length ? `<div class="label" style="font-size:12px;margin-top:4px">liegt auf: ${Object.entries(g.parts).map(([k, v]) => `${esc(accName[k] || 'gelöschtes Konto')} ${eur(v)}`).join(', ')}</div>` : ''}
-      <form data-goal="${g.id}" style="margin-top:14px"><label>Betrag (€)<input name="amount" required inputmode="decimal"></label>
-        <label>Konto<select name="acc">${g.saved > Object.values(g.parts || {}).reduce((s, v) => s + v, 0) ? '<option value="">– Geld ohne Konto –</option>' : ''}${real.filter(a => !sep(a)).map(a => `<option value="${a.id}">${esc(label(a))} (frei ${eur(free(a))}${(g.parts || {})[a.id] ? ` · im Ziel ${eur(g.parts[a.id])}` : ''})</option>`).join('')}</select></label>
-        <button class="primary" name="dir" value="1">Einzahlen</button><button class="link" name="dir" value="-1">Entnehmen</button></form>
+      <form data-goal="${g.id}" style="margin-top:14px">
+        <label>Konto<select name="acc"><option value="*" selected>Automatisch – alle Konten (frei ${eur(real.filter(a => !sep(a)).reduce((s, a) => s + Math.max(0, free(a)), 0))})</option>${g.saved > Object.values(g.parts || {}).reduce((s, v) => s + v, 0) ? '<option value="">– Geld ohne Konto –</option>' : ''}${real.filter(a => !sep(a)).map(a => `<option value="${a.id}">${esc(label(a))} (frei ${eur(free(a))}${(g.parts || {})[a.id] ? ` · im Ziel ${eur(g.parts[a.id])}` : ''})</option>`).join('')}</select></label>
+        <div class="amts">${GOAL_STEPS.map(c => `<button class="amt" name="amt" value="${c}">${c / 100} €</button>`).join('')}${g.saved < g.target ? `<button class="amt togoal" name="amt" value="${g.target - g.saved}">bis Ziel ${eur(g.target - g.saved)}</button>` : ''}</div>
+        <label class="chk"><input type="checkbox" name="out">entnehmen statt einzahlen</label></form>
     </div>`;
   }).join('') : '<div class="card empty">Noch keine Sparziele.</div>';
 }
@@ -838,12 +857,31 @@ $('#goalForm').onsubmit = e => {
 
 document.addEventListener('submit', e => {
   const gid = e.target.dataset.goal; if (!gid) return;
-  e.preventDefault(); const amount = readAmount(e.target, 'amount'); if (amount === null) return;
-  const g = db.goals.find(x => x.id === gid), acc = e.target.acc.value, amt = Math.abs(amount), dir = Number(e.submitter.value);
+  // Betrag kommt vom angetippten Knopf (Cent), "entnehmen" dreht die Richtung um
+  e.preventDefault(); const amt = Number(e.submitter?.value); if (!(amt > 0)) return;
+  const g = db.goals.find(x => x.id === gid), acc = e.target.acc.value, dir = e.target.out.checked ? -1 : 1;
   g.parts ||= {};
   const unassigned = Math.max(0, g.saved - Object.values(g.parts).reduce((s, v) => s + v, 0));
   const accName = db.accounts.find(x => x.id === acc)?.name;
-  if (dir > 0) {
+  if (acc === '*') {
+    // Kontoübergreifend: Einzahlen vom Konto mit dem meisten freien Geld zuerst, Rest vom nächsten;
+    // Entnehmen zuerst von dem Konto, auf dem am meisten für das Ziel liegt, zuletzt das Geld ohne Konto
+    const byId = Object.fromEntries(db.accounts.map(a => [a.id, a]));
+    const own = db.accounts.filter(a => !a.group && !a.separate && !byId[a.parent]?.separate);
+    const pots = dir > 0
+      ? own.map(a => [a.id, Math.max(0, freeOf(a.id))])
+      : [...Object.entries(g.parts), ['', unassigned]];
+    pots.sort((a, b) => b[1] - a[1]);
+    const total = pots.reduce((s, [, v]) => s + v, 0);
+    if (amt > total) return alert(dir > 0 ? `Auf allen Konten zusammen sind nur ${eur(total)} frei verfügbar.` : `Im Ziel liegen nur ${eur(total)}.`);
+    let left = amt;
+    for (const [k, v] of pots) {
+      const take = Math.min(v, left); if (!take) continue;
+      if (k) g.parts[k] = (g.parts[k] || 0) + dir * take;
+      left -= take;
+    }
+    g.saved += dir * amt;
+  } else if (dir > 0) {
     if (!acc) return alert('Bitte ein Konto wählen, von dem das Geld zurückgelegt wird.');
     const f = freeOf(acc);
     if (amt > f) return alert(`Auf „${accName}“ sind nur ${eur(Math.max(0, f))} frei verfügbar.`);
@@ -1584,7 +1622,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Neue App-Version: sw.js nie aus dem Cache laden; übernimmt ein neuer Service Worker, solange gesperrt, einmal neu laden
-const APP_VERSION = '2026-12-07 · 28';
+const APP_VERSION = '2026-12-08 · 31';
 $('#appVersion').textContent = $('#lockVersion').textContent = 'App-Version ' + APP_VERSION;
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update());
