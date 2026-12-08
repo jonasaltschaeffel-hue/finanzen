@@ -91,7 +91,7 @@
   .accs { display:grid; grid-template-columns:repeat(auto-fill, minmax(220px,1fr)); gap:18px; }
   .accs .card { margin:0; }
   .accnums { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px; margin:14px 0 4px; }
-  .accnums > div + div .big { color:var(--muted); }
+  .accnums > div:not(:first-child) .big { color:var(--muted); }
   .acc-ctl { display:flex; gap:8px; align-items:center; margin-top:12px; }
   [draggable="true"] { cursor:grab; }
   .dropzone { grid-column:1/-1; display:none; border:2px dashed var(--line); border-radius:14px; padding:14px; text-align:center; color:var(--muted); font-size:13px; }
@@ -162,6 +162,7 @@
     main { overflow-wrap:anywhere; }
     main form > button.primary { flex:1 1 100%; }
   }
+  @media (max-width: 360px) { nav button { font-size:10px; padding:8px 0; } aside { left:6px; right:6px; } }
   /* Buchungsliste: bis 1000px (Handy, Tablet, schmales PC-Fenster neben dem Menü) */
   @media (max-width: 1000px) {
     .txtable td:nth-child(2) { display:none; }
@@ -612,10 +613,16 @@ function render() {
     + (res ? `<div class="label" style="font-size:12px">🎯 davon für Sparziele zurückgelegt: ${eur(res)}</div>` : '');
   const heldNote = a => diffNote(holds(a.id), reservedOn(a.id));
   // Zwei Zahlen nebeneinander: frei verfügbar (groß) und was wirklich auf dem Konto ist
-  const nums = (fr, bank) => `<div class="accnums">
+  // "Gehört dir" = Kontostand minus fremdes Geld; fehlt bei verknüpften separaten Konten (z. B. Vereinskasse), da nicht deins
+  const linked = k => sep(k) && !!k.heldIn;
+  // "Frei verfügbar" und "Auf dem Konto" nebeneinander, "Gehört dir" darunter
+  const nums = (fr, bank, mine) => `<div class="accnums">
       <div><div class="label">Frei verfügbar</div><div class="big ${fr < 0 ? 'neg' : ''}">${eur(fr)}</div></div>
-      <div><div class="label">Auf dem Konto</div><div class="big ${bank < 0 ? 'neg' : ''}">${eur(bank)}</div></div></div>`;
-  const subVal = k => `<b>${eur(free(k))}</b>${free(k) !== balance(k) ? `<small class="label" style="display:block;text-align:right;font-size:11px">auf dem Konto ${eur(balance(k))}</small>` : ''}`;
+      <div><div class="label">Auf dem Konto</div><div class="big ${bank < 0 ? 'neg' : ''}">${eur(bank)}</div></div>
+      ${mine === null ? '' : `<div><div class="label">Gehört dir</div><div class="big ${mine < 0 ? 'neg' : ''}">${eur(mine)}</div></div>`}</div>`;
+  const subVal = k => `<b>${eur(free(k))}</b>`
+    + (held(k.id) && !linked(k) && balance(k) - held(k.id) !== free(k) ? `<small class="label" style="display:block;text-align:right;font-size:11px">gehört dir ${eur(balance(k) - held(k.id))}</small>` : '')
+    + (free(k) !== balance(k) ? `<small class="label" style="display:block;text-align:right;font-size:11px">auf dem Konto ${eur(balance(k))}</small>` : '');
   const ctl = a => `<div class="acc-ctl">
       <select data-acc-parent="${a.id}" aria-label="Oberkonto" ${kids(a.id).length ? 'disabled title="Hat selbst Unterkonten"' : ''}>
         <option value="">Eigenständig</option>${tops.filter(p => p.id !== a.id).map(p => `<option value="${p.id}" ${a.parent === p.id ? 'selected' : ''}>in ${esc(p.name)}</option>`).join('')}</select>
@@ -628,10 +635,11 @@ function render() {
   const groupNote = (a, ks) => { const mine = mineOf(a, ks); return diffNote(mine.flatMap(k => holds(k.id)), mine.reduce((s, k) => s + reservedOn(k.id), 0)); };
   $('#accList').innerHTML = (tops.length ? `<div class="dropzone" data-drop="">Hierher ziehen = eigenständiges Konto</div>` : '') + (tops.length ? tops.map(a => {
     const ks = kids(a.id), n = db.tx.filter(t => t.account === a.id).length, bal = groupFree(a);
-    const bank = mineOf(a, ks).reduce((s, k) => s + balance(k), 0);
+    const mine = mineOf(a, ks), bank = mine.reduce((s, k) => s + balance(k), 0);
+    const yours = mine.length && mine.every(linked) ? null : bank - mine.reduce((s, k) => s + held(k.id), 0);
     return `<div class="card" data-drop="${a.id}" ${drag(a)}><div class="who"><div class="avatar" style="background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent)">${a.group ? '📁' : '🏦'}</div>
         <b>${esc(a.name)}</b>${sep(a) ? '<span class="tag">separat</span>' : ''}</div>
-      ${nums(bal, bank)}
+      ${nums(bal, bank, yours)}
       <div class="label">${ks.length ? `Summe aus ${a.group ? '' : 'Hauptkonto und '}${ks.length} ${ks.length > 1 ? 'Unterkonten' : 'Unterkonto'}` : a.group ? 'Leerer Ordner – Konten hierher ziehen' : `${n} Buchungen`}</div>
       ${ks.length ? groupNote(a, ks) : ''}
       ${ks.length ? `<div class="subs">${a.group ? '' : `<div class="row"><span>Hauptkonto</span><span>${subVal(a)}</span></div>`}` + ks.map(k => `
@@ -1622,7 +1630,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Neue App-Version: sw.js nie aus dem Cache laden; übernimmt ein neuer Service Worker, solange gesperrt, einmal neu laden
-const APP_VERSION = '2026-12-08 · 31';
+const APP_VERSION = '2026-12-08 · 34';
 $('#appVersion').textContent = $('#lockVersion').textContent = 'App-Version ' + APP_VERSION;
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update());
